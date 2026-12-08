@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Launch Radar</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="mark" aria-hidden="true"><span class="ring r1"></span><span class="ring r2"></span><span class="sweep"></span><span class="blip"></span></div>
+    <div>
+      <h1>Token Launch Radar</h1>
+      <p class="sub">Pre-token protocols ranked by implied token value, with a farm plan for each.</p>
+    </div>
+  </div>
+  <div class="meta" id="meta"></div>
+</header>
+
+<section class="stats" id="stats"></section>
+
+<section class="model">
+  <h2>How the implied value is derived</h2>
+  <p class="formula">implied value = TVL &times; category multiple &times; growth factor &times; maturity factor &times; breadth factor</p>
+  <div class="model-grid" id="model-grid"></div>
+  <p class="note">Category multiples are calibrated from protocols whose token already trades (median market cap / TVL, shrunk toward the global median by sample size). Growth maps the 7-day TVL change, clamped to [-35%, +80%], onto [0.75, 1.45]. Maturity log-scales days tracked with no token recorded onto [0.85, 1.35]. Breadth adds 2% per extra chain, up to +12%. Protocols whose token already trades are set aside as live reference and never ranked. A protocol "records no token" in the snapshot; that is a data record, not proof that no token exists.</p>
+</section>
+
+<main id="view"></main>
+
+<section class="live" id="live"></section>
+
+<footer class="foot">
+  <p>Snapshot data: DefiLlama protocol list, frozen at the as-of date above. Implied values are this radar's model claim, not a prediction that a token will launch. Farm plans are research checklists, not financial advice; every step names its cost and time so the reader can judge.</p>
+</footer>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

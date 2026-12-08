@@ -10,7 +10,7 @@ A token launch radar built for the make.fun token-radar-01 bounty. It reads a fr
 
 `implied value = TVL x category multiple x growth factor x maturity factor x breadth factor`
 
-- Category multiples are calibrated from protocols whose token already trades: the per-category median of market cap / TVL, shrunk toward the global median with weight n/(n+6). Categories with no live sample use the global median.
+- Category multiples are calibrated from protocols whose token already trades: each live market cap / TVL ratio is clamped to [0.02, 8] so one thin-TVL outlier cannot dominate a category, the per-category median is shrunk toward the global median with weight n/(n+6), and the applied multiple is capped at 4x. Categories with no live sample use the global median.
 - The growth factor maps the 7-day TVL change, clamped to [-35%, +80%], onto [0.75, 1.45].
 - The maturity factor log-scales days tracked with no token recorded onto [0.85, 1.35].
 - The breadth factor adds 2% per chain beyond the first, capped at +12%.

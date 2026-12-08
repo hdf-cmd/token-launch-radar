@@ -24,7 +24,7 @@
   <h2>How the implied value is derived</h2>
   <p class="formula">implied value = TVL &times; category multiple &times; growth factor &times; maturity factor &times; breadth factor</p>
   <div class="model-grid" id="model-grid"></div>
-  <p class="note">Category multiples are calibrated from protocols whose token already trades (median market cap / TVL, shrunk toward the global median by sample size). Growth maps the 7-day TVL change, clamped to [-35%, +80%], onto [0.75, 1.45]. Maturity log-scales days tracked with no token recorded onto [0.85, 1.35]. Breadth adds 2% per extra chain, up to +12%. Protocols whose token already trades are set aside as live reference and never ranked. A protocol "records no token" in the snapshot; that is a data record, not proof that no token exists.</p>
+  <p class="note">Category multiples are calibrated from protocols whose token already trades: each live market cap / TVL ratio is clamped to [0.02x, 8x] so one thin-TVL outlier cannot dominate, the per-category median is shrunk toward the global median by sample size n/(n+6), and the applied multiple is capped at 4x. Growth maps the 7-day TVL change, clamped to [-35%, +80%], onto [0.75, 1.45]. Maturity log-scales days tracked with no token recorded onto [0.85, 1.35]. Breadth adds 2% per extra chain, up to +12%. Protocols whose token already trades are set aside as live reference and never ranked. A protocol "records no token" in the snapshot; that is a data record, not proof that no token exists.</p>
 </section>
 
 <main id="view"></main>

@@ -73,7 +73,7 @@
   }
 
   document.getElementById('model-grid').innerHTML =
-    factor('Category multiple', 'Median market cap / TVL of live peers in the category, shrunk toward the global median ' + D.global_median.toFixed(2) + 'x by sample size n/(n+6).') +
+    factor('Category multiple', 'Median market cap / TVL of live peers in the category (ratios clamped to [0.02x, 8x]), shrunk toward the global median ' + D.global_median.toFixed(2) + 'x by sample size n/(n+6), capped at 4x.') +
     factor('Growth factor', '7-day TVL change clamped to [-35%, +80%] and mapped onto [0.75, 1.45]; unreported counts as 1.00.') +
     factor('Maturity factor', 'Days tracked with no token recorded, log-scaled onto [0.85, 1.35]; a long tokenless run scores higher.') +
     factor('Breadth factor', '1.00 plus 2% per chain beyond the first, capped at 1.12. Evidence grade A/B/C reflects data completeness.');
@@ -205,7 +205,7 @@
         '<td class="rank' + (r.rank <= 3 ? ' top' : '') + '">' + r.rank + '</td>' +
         '<td><span class="pname">' + esc(r.name) + '</span>' + (r.watchlist ? '<span class="badge">Watchlist</span>' : '') +
         '<div class="pmeta">' + esc(r.category) + ' &middot; ' + esc(r.chains.join(', ')) + ' &middot; ' + esc(r.tier) + ' tier &middot; ' + esc(r.momentum) + '</div></td>' +
-        '<td><span class="val">' + money(r.implied_value_usd) + '</span><div class="bar"><i style="width:' + w + '%"></i></div></td>' +
+        '<td><span class="val" title="' + moneyFull(r.implied_value_usd) + '">' + money(r.implied_value_usd) + '</span><div class="bar"><i style="width:' + w + '%"></i></div></td>' +
         '<td>' + money(r.tvl_usd) + '</td>' +
         '<td>' + pct(r.change_7d) + '</td>' +
         '<td>' + ageText(r.age_days) + '</td>' +
@@ -262,7 +262,7 @@
       view.innerHTML = '<div class="empty">No ranked protocol with slug "' + esc(slug) + '". <a href="#/">Back to the board</a></div>';
       return;
     }
-    var peers = D.live_top.filter(function (x) { return x.category === r.category; });
+    var peers = (D.live_by_category && D.live_by_category[r.category]) || [];
     var html = '<div class="detail"><a class="back" href="#/">&larr; Back to board</a>' +
       '<div class="dhead"><div><h2>#' + r.rank + ' ' + esc(r.name) + (r.watchlist ? '<span class="badge">Watchlist</span>' : '') + '</h2>' +
       '<div class="pmeta">' + esc(r.category) + ' &middot; ' + esc(r.chains.join(', ')) + ' &middot; slug ' + esc(r.slug) + '</div></div>' +
@@ -271,7 +271,7 @@
       '<div class="dgrid">' +
       '<div class="card"><h3>Model breakdown</h3>' +
       factorBar('TVL', Math.log10(Math.max(r.tvl_usd, 1)), 6.5, 10.5, money(r.tvl_usd)) +
-      factorBar('Category multiple', r.multiple, 0, 3, r.multiple.toFixed(2) + 'x') +
+      factorBar('Category multiple', r.multiple, 0, 4, r.multiple.toFixed(2) + 'x') +
       factorBar('Growth factor', r.growth_factor, 0.7, 1.5, r.growth_factor.toFixed(2)) +
       factorBar('Maturity factor', r.maturity_factor, 0.8, 1.4, r.maturity_factor.toFixed(2)) +
       factorBar('Breadth factor', r.breadth_factor, 0.95, 1.15, r.breadth_factor.toFixed(2)) +
@@ -295,7 +295,7 @@
         ? '<table class="mini"><thead><tr><th>Protocol</th><th>Symbol</th><th>TVL</th><th>Market cap</th><th>Mcap / TVL</th></tr></thead><tbody>' + peers.map(function (x) {
             return '<tr><td>' + esc(x.name) + '</td><td>' + esc(x.symbol || '-') + '</td><td>' + money(x.tvl_usd) + '</td><td>' + money(x.mcap_usd) + '</td><td>' + x.ratio.toFixed(2) + 'x</td></tr>';
           }).join('') + '</tbody></table>'
-        : '<p class="note">No live peer in this category sits in the top-12 reference table; the multiple still comes from the full live sample (n=' + r.category_n + ', median ' + (r.category_median === null ? 'global ' + r.global_median.toFixed(2) : r.category_median.toFixed(2)) + 'x).</p>') +
+        : '<p class="note">No live peer in this category has both a market cap and TVL in the snapshot, so the multiple falls back to the global median ' + r.global_median.toFixed(2) + 'x (n=' + r.category_n + ' in-category samples).</p>') +
       '</div></div>';
     view.innerHTML = html;
   }

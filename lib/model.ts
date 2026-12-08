@@ -455,7 +455,7 @@ function farmSteps(p: Protocol, rank: number): string[] {
     `Core position: ${pick(book.core, h, 3)}. Size it inside the ${capital} range for this protocol's TVL tier and keep the first transaction small (about ${testAmount}) to verify the flow before committing the rest.`,
     `Cadence for ${weeks} weeks: ${pick(book.cadence, h, 5)}. That is roughly ${weeklyMinutes} minutes a week; skip a week rather than forcing a transaction you do not understand.`,
     `Points and quests: check the protocol's points page, quests and announcements every ${weekday} (about 10 minutes) and complete only free, on-chain tasks; never pay for boosts or buy third-party points.`,
-    `Risk guard: ${pick(book.risk, h, 9)}. Write the exit trigger down before depositing and review it at the weekly check-in.`,
+    `Risk guard: ${pick(book.risk, h, 9)}. Write the exit trigger down before depositing, spend 5 minutes checking it at each weekly review, and act within 48 hours if it fires.`,
     `Exit and claim check: at week ${weeks}, withdraw a small test amount (about ${testAmount}) to confirm withdrawals work, then check the official claim or snapshot announcements weekly; claim only through links from the protocol's own site and budget 15 minutes plus gas for the claim.`,
   ];
   void rank;

@@ -169,6 +169,11 @@
     return '<th class="sortable" data-sort="' + key + '">' + label + (active ? ' <span class="dir">&#9660;</span>' : '') + '</th>';
   }
 
+  function chainText(chains) {
+    if (chains.length <= 4) return chains.join(', ');
+    return chains.slice(0, 4).join(', ') + ' +' + (chains.length - 4) + ' more';
+  }
+
   function renderBoard() {
     var list = filteredRows();
     var html = '<div class="controls">' +
@@ -204,7 +209,7 @@
       html += '<tr data-slug="' + esc(r.slug) + '">' +
         '<td class="rank' + (r.rank <= 3 ? ' top' : '') + '">' + r.rank + '</td>' +
         '<td><span class="pname">' + esc(r.name) + '</span>' + (r.watchlist ? '<span class="badge">Watchlist</span>' : '') +
-        '<div class="pmeta">' + esc(r.category) + ' &middot; ' + esc(r.chains.join(', ')) + ' &middot; ' + esc(r.tier) + ' tier &middot; ' + esc(r.momentum) + '</div></td>' +
+        '<div class="pmeta">' + esc(r.category) + ' &middot; ' + esc(chainText(r.chains)) + ' &middot; ' + esc(r.tier) + ' tier &middot; ' + esc(r.momentum) + '</div></td>' +
         '<td><span class="val" title="' + moneyFull(r.implied_value_usd) + '">' + money(r.implied_value_usd) + '</span><div class="bar"><i style="width:' + w + '%"></i></div></td>' +
         '<td>' + money(r.tvl_usd) + '</td>' +
         '<td>' + pct(r.change_7d) + '</td>' +
@@ -241,15 +246,15 @@
   }
 
   // ------------------------------------------------------------ detail view
-  function factorBar(label, value, min, max, display) {
+  function factorBar(label, value, min, max, display, neutral) {
     var t = Math.max(0, Math.min(1, (value - min) / (max - min)));
-    var cls = value < 1 ? 'down' : value < 1.05 ? 'warn' : '';
+    var cls = neutral ? '' : value < 1 ? 'down' : value < 1.05 ? 'warn' : '';
     return '<div class="frow"><span class="fl">' + esc(label) + '</span><span class="fbar"><i class="' + cls + '" style="width:' + Math.round(t * 100) + '%"></i></span><span class="fv">' + esc(display) + '</span></div>';
   }
 
   function stepChips(step) {
     var chips = [];
-    var moneyHits = step.match(/\$[\d,]+(?:\s*-\s*\$?[\d,]+)?/g) || [];
+    var moneyHits = step.match(/\$\d[\d,]*(?:\.\d+)?(?:\s*-\s*\$?\d[\d,]*(?:\.\d+)?)?/g) || [];
     var timeHits = step.match(/\d+(?:\s*-\s*\d+)?\s*(?:minutes|minute|weeks|week|days|day|hours|hour)/gi) || [];
     moneyHits.slice(0, 2).forEach(function (m) { chips.push('<span class="chip">cost <b>' + esc(m) + '</b></span>'); });
     timeHits.slice(0, 2).forEach(function (m) { chips.push('<span class="chip">time <b>' + esc(m) + '</b></span>'); });
@@ -270,8 +275,8 @@
       '<p class="thesis">' + esc(r.thesis) + '</p>' +
       '<div class="dgrid">' +
       '<div class="card"><h3>Model breakdown</h3>' +
-      factorBar('TVL', Math.log10(Math.max(r.tvl_usd, 1)), 6.5, 10.5, money(r.tvl_usd)) +
-      factorBar('Category multiple', r.multiple, 0, 4, r.multiple.toFixed(2) + 'x') +
+      factorBar('TVL', Math.log10(Math.max(r.tvl_usd, 1)), 6.5, 10.5, money(r.tvl_usd), true) +
+      factorBar('Category multiple', r.multiple, 0, 4, r.multiple.toFixed(2) + 'x', true) +
       factorBar('Growth factor', r.growth_factor, 0.7, 1.5, r.growth_factor.toFixed(2)) +
       factorBar('Maturity factor', r.maturity_factor, 0.8, 1.4, r.maturity_factor.toFixed(2)) +
       factorBar('Breadth factor', r.breadth_factor, 0.95, 1.15, r.breadth_factor.toFixed(2)) +
@@ -280,7 +285,7 @@
       '<div class="card"><h3>Snapshot facts</h3><div class="kv">' +
       kv('TVL', moneyFull(r.tvl_usd)) +
       kv('TVL tier', r.tier) +
-      kv('7-day change', r.change_7d === null ? 'unreported' : (r.change_7d > 0 ? '+' : '') + r.change_7d.toFixed(1) + '% (' + r.momentum + ')') +
+      kv('7d change', r.change_7d === null ? 'unreported' : (r.change_7d > 0 ? '+' : '') + r.change_7d.toFixed(1) + '% (' + r.momentum + ')') +
       kv('Tracked since', r.listed_at || 'unreported') +
       kv('Age at snapshot', r.age_days === null ? 'n/a' : r.age_days + ' days (' + ageText(r.age_days) + ')') +
       kv('Chains', r.chains.join(', ')) +
@@ -307,6 +312,7 @@
   // ------------------------------------------------------------ render
   function render() {
     var route = parseHash();
+    document.body.classList.toggle('detail-mode', route.route === 'detail');
     if (route.route === 'detail') renderDetail(route.slug);
     else { applyParams(route.params); renderBoard(); }
     window.__radarReady = true;

@@ -23,9 +23,10 @@
 //   exploding away from the field.
 // - Product discount: a wrapped, staked, bridged or exchange product of a
 //   token that already trades (the watchlist's exclusion rule) is ranked
-//   for completeness but discounted x0.3, because its underlying token
-//   already exists; the dashboard tags these rows so the board separates
-//   genuine pre-token protocols from products of traded tokens.
+//   for completeness but discounted x0.08, because its underlying token
+//   already exists and only a residual governance claim could ever be
+//   issued; the dashboard tags these rows so the board separates genuine
+//   pre-token protocols from products of traded tokens.
 // Rows sort by implied value descending (slug breaks ties) and a $1
 // epsilon decrement enforces a strictly decreasing board.
 
@@ -192,7 +193,7 @@ function isTradedProduct(p: Protocol): boolean {
 }
 
 function productAdj(p: Protocol): number {
-  return isTradedProduct(p) ? 0.3 : 1;
+  return isTradedProduct(p) ? 0.08 : 1;
 }
 
 // ------------------------------------------------------------- farm plans

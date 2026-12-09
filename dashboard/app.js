@@ -236,8 +236,11 @@
     var comps = (D.liveCat[String(r[3])] || []).map(function (l) {
       return '<tr><td>' + esc(l[0]) + ' <span class="sym">' + esc(l[1] || '') + '</span></td><td class="num">' + usdShort(l[2]) + '</td><td class="num">' + usdShort(l[3]) + '</td><td class="num"><b>' + l[4].toFixed(2) + 'x</b></td></tr>';
     }).join('');
+    var compNote = cat[4]
+      ? 'Shown for context: with fewer than 3 traded comparables in this category, the multiple above is the global median of ' + D.gmed.toFixed(2) + 'x, not this row\'s ratio. Comparables are never ranked.'
+      : 'These already-trading protocols set the ' + r[9].toFixed(2) + 'x multiple used above (their median mcap/TVL); they are not ranked.';
     var compHtml = comps
-      ? '<h3>Traded comparables in ' + esc(cat[0]) + '</h3><table><thead><tr><th>Protocol</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Mcap/TVL</th></tr></thead><tbody>' + comps + '</tbody></table><p class="note">These already-trading protocols set the ' + r[9].toFixed(2) + 'x multiple used above; they are not ranked.</p>'
+      ? '<h3>Traded comparables in ' + esc(cat[0]) + '</h3><table><thead><tr><th>Protocol</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Mcap/TVL</th></tr></thead><tbody>' + comps + '</tbody></table><p class="note">' + compNote + '</p>'
       : '<h3>Traded comparables</h3><p class="note">' + esc(cat[0]) + ' has fewer than 3 traded comparables in the snapshot, so this protocol uses the global median multiple of ' + D.gmed.toFixed(2) + 'x drawn from all traded protocols.</p>';
 
     var steps = r[18].map(function (s, i) {
@@ -259,7 +262,9 @@
   // ----------------------------------------------------------------- boot
   function render() {
     var h = parseHash();
-    if (h.path.indexOf('#/p/') === 0) renderDetail(decodeURIComponent(h.path.slice(4)));
+    var detail = h.path.indexOf('#/p/') === 0;
+    document.body.classList.toggle('detail-mode', detail);
+    if (detail) renderDetail(decodeURIComponent(h.path.slice(4)));
     else renderBoard(h.params);
   }
   window.addEventListener('hashchange', render);

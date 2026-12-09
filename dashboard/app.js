@@ -1,11 +1,13 @@
-// Token Launch Radar dashboard v2. Plain DOM, no framework, no network:
+// Token Launch Radar dashboard v3. Plain DOM, no framework, no network:
 // every figure comes from window.RADAR_DATA (zdata.js, written by main.ts).
 // Routes: #/ board, #/p/<slug> detail,
 //         #/?q=..&cat=..&chain=..&min=..&wl=1&genuine=1&sort=..&dir=..&page=..
 // Data rows are compact arrays from lib/model.ts dataScript:
 // [rank, slug, name, catIdx, chainIdx[], tvl, change7d, ageDays, implied,
 //  multiple, momentumAdj, ageAdj, chainAdj, dampening, compCount,
-//  watchlistFlag, listedAt, productAdj, farmSteps[]]
+//  watchlistFlag, listedAt, productAdj, farmSteps[], planWeeks,
+//  planBudgetUsd, planWeeklyMinutes]
+// Category rows: [name, compCount, median, multiple, usedGlobal, p25, p75]
 
 (function () {
   'use strict';
@@ -60,17 +62,42 @@
     return '<div class="stat"><div class="n">' + s[0] + '</div><div class="l">' + s[1] + '</div><div class="d">' + s[2] + '</div></div>';
   }).join('');
 
+  // ---------------------------------------------------------- model strip
+  // The formula and its live parameters, on the first screen: the multiple
+  // range actually in force, the adjustment bounds, and the separation
+  // rule. Every number here is read from the data, not typed in.
+  (function () {
+    var inForce = D.cats.filter(function (c) { return c[1] >= 3; });
+    var lo = Math.min.apply(null, inForce.map(function (c) { return c[3]; }));
+    var hi = Math.max.apply(null, inForce.map(function (c) { return c[3]; }));
+    var chips = [
+      ['Implied value', 'TVL × category multiple × momentum × age × chains × dampening'],
+      ['Category multiple', 'median mcap/TVL of traded peers, winsorized [0.02x, 10x], clamped [0.1x, 4x]; in force ' + lo.toFixed(2) + 'x–' + hi.toFixed(2) + 'x across ' + inForce.length + ' categories'],
+      ['Momentum', '7-day TVL change on a tanh curve, −15%..+25%'],
+      ['Age', 'time tracked with no token recorded, up to +12%'],
+      ['Dampening', '(100M/TVL)^0.12 above $100M TVL; traded-token products ×0.08'],
+      ['Separation', commas(D.trading) + ' already-trading protocols calibrate only; ' + commas(D.pre) + ' pre-token protocols are ranked'],
+    ];
+    document.getElementById('model-strip').innerHTML =
+      '<div class="ms-head"><span class="ms-title">The model, on one line</span>' +
+      '<span class="ms-eq">implied = TVL × multiple × momentum × age × chains × dampening</span></div>' +
+      '<div class="ms-grid">' + chips.map(function (c) {
+        return '<div class="chip"><span class="chip-k">' + c[0] + '</span><span class="chip-v">' + c[1] + '</span></div>';
+      }).join('') + '</div>';
+  })();
+
   // ------------------------------------------------------- category table
   (function () {
     var withComps = D.cats.filter(function (c) { return c[1] >= 3; }).sort(function (a, b) { return b[3] - a[3]; });
     var fallback = D.cats.filter(function (c) { return c[1] < 3; });
     var rows = withComps.map(function (c) {
-      return '<tr><td>' + esc(c[0]) + '</td><td class="num">' + c[1] + '</td><td class="num"><b>' + c[3].toFixed(2) + 'x</b></td></tr>';
+      var iqr = (c[5] !== null && c[6] !== null) ? c[5].toFixed(2) + 'x–' + c[6].toFixed(2) + 'x' : 'n/a';
+      return '<tr><td>' + esc(c[0]) + '</td><td class="num">' + c[1] + '</td><td class="num"><b>' + c[3].toFixed(2) + 'x</b></td><td class="num">' + iqr + '</td></tr>';
     }).join('');
     document.getElementById('cat-table').innerHTML =
-      '<h3>Category multiples in force</h3><table><thead><tr><th>Category</th><th class="num">Traded comparables</th><th class="num">Multiple (median mcap/TVL)</th></tr></thead><tbody>' +
+      '<h3>Category multiples in force</h3><table><thead><tr><th>Category</th><th class="num">Traded comparables</th><th class="num">Multiple (median mcap/TVL)</th><th class="num">Middle half of ratios</th></tr></thead><tbody>' +
       rows + '</tbody></table><p class="note">The other ' + fallback.length + ' categories have fewer than 3 traded comparables in the snapshot, so they use the global median of ' +
-      D.gmed.toFixed(2) + 'x. Highest multiple in force: ' + esc(topCat[0]) + ' at ' + topCat[3].toFixed(2) + 'x.</p>';
+      D.gmed.toFixed(2) + 'x. Highest multiple in force: ' + esc(topCat[0]) + ' at ' + topCat[3].toFixed(2) + 'x. The middle-half column shows how tightly each category\'s traded peers cluster around its median: a narrow band means the multiple is well supported, a wide one means treat it as rough.</p>';
   })();
 
   // ------------------------------------------------- already-trading panel
@@ -160,15 +187,16 @@
     var body = pageRows.map(function (r) {
       var tags = (r[15] ? '<span class="tag wl">Watchlist</span>' : '') + (isProduct(r) ? '<span class="tag prod">Traded product</span>' : '');
       var w = Math.max(2, Math.round(100 * Math.log10(r[8] + 1) / Math.log10(maxImplied + 1)));
+      var medal = r[0] <= 3 ? ' medal m' + r[0] : '';
       return '<tr class="row" data-slug="' + esc(r[1]) + '">' +
-        '<td class="rank">' + r[0] + '</td>' +
+        '<td class="rank' + medal + '">' + r[0] + '</td>' +
         '<td><span class="pname">' + esc(r[2]) + '</span>' + tags + '<div class="pslug">' + esc(r[1]) + '</div></td>' +
         '<td>' + esc(catName(r[3])) + '<div class="chains">' + esc(chainNames(r).slice(0, 3).join(', ')) + (r[4].length > 3 ? ' +' + (r[4].length - 3) : '') + '</div></td>' +
         '<td class="num">' + usdShort(r[5]) + '</td>' +
         '<td class="num">' + pct(r[6]) + '</td>' +
         '<td class="num">' + ageText(r[7]) + '</td>' +
         '<td class="num">' + r[9].toFixed(2) + 'x</td>' +
-        '<td class="num"><span class="implied">' + usdShort(r[8]) + '</span><div class="bar"><i style="width:' + w + '%"></i></div></td></tr>';
+        '<td class="num"><span class="implied">' + usdShort(r[8]) + '</span><div class="bar"><i style="width:' + w + '%"></i></div><div class="planline">farm plan ≤ ' + usdShort(r[20]) + ' · ' + r[19] + ' wks</div></td></tr>';
     }).join('');
 
     view.innerHTML =
@@ -221,7 +249,12 @@
     var prodRow = isProduct(r)
       ? '<tr><td>× Traded-product discount</td><td class="num">' + r[17].toFixed(2) + 'x</td><td>wrapped/staked/bridged/exchange product of a token that already trades; only residual governance value counted</td></tr>'
       : '';
+    var eqParts = [usd(r[5]), r[9].toFixed(2) + 'x', r[10].toFixed(3) + 'x', r[11].toFixed(3) + 'x', r[12].toFixed(3) + 'x', r[13].toFixed(3) + 'x'];
+    if (isProduct(r)) eqParts.push(r[17].toFixed(2) + 'x');
+    var equation = '<p class="equation">' + eqParts.join(' <span class="op">×</span> ') + ' <span class="op">=</span> <b>' + usd(r[8]) + '</b></p>' +
+      '<p class="eq-labels">TVL × category multiple × momentum × age × chains × dampening' + (isProduct(r) ? ' × traded-product discount' : '') + '</p>';
     var breakdown =
+      equation +
       '<table class="breakdown"><tbody>' +
       '<tr><td>TVL (snapshot)</td><td class="num">' + usd(r[5]) + '</td><td>capital locked at the snapshot date</td></tr>' +
       '<tr><td>× Category multiple</td><td class="num">' + r[9].toFixed(2) + 'x</td><td>' + multNote + '</td></tr>' +
@@ -233,14 +266,20 @@
       '<tr class="total"><td>= Implied value (rank #' + r[0] + ')</td><td class="num">' + usd(r[8]) + '</td><td>TVL × multiple × adjustments, whole dollars</td></tr>' +
       '</tbody></table>';
 
-    var comps = (D.liveCat[String(r[3])] || []).map(function (l) {
+    var compsList = D.liveCat[String(r[3])] || [];
+    var comps = compsList.map(function (l) {
       return '<tr><td>' + esc(l[0]) + ' <span class="sym">' + esc(l[1] || '') + '</span></td><td class="num">' + usdShort(l[2]) + '</td><td class="num">' + usdShort(l[3]) + '</td><td class="num"><b>' + l[4].toFixed(2) + 'x</b></td></tr>';
     }).join('');
+    var iqrText = (cat[5] !== null && cat[6] !== null)
+      ? ' The middle half of this category\'s traded ratios runs ' + cat[5].toFixed(2) + 'x–' + cat[6].toFixed(2) + 'x around the ' + r[9].toFixed(2) + 'x median.'
+      : '';
+    var medianRow = cat[4] ? '' :
+      '<tr class="median-row"><td colspan="3">Category median used for this protocol (' + cat[1] + ' traded comparables)</td><td class="num">' + r[9].toFixed(2) + 'x</td></tr>';
     var compNote = cat[4]
       ? 'Shown for context: with fewer than 3 traded comparables in this category, the multiple above is the global median of ' + D.gmed.toFixed(2) + 'x, not this row\'s ratio. Comparables are never ranked.'
-      : 'These already-trading protocols set the ' + r[9].toFixed(2) + 'x multiple used above (their median mcap/TVL); they are not ranked.';
+      : 'These already-trading protocols set the ' + r[9].toFixed(2) + 'x multiple used above (their median mcap/TVL); they are not ranked.' + iqrText;
     var compHtml = comps
-      ? '<h3>Traded comparables in ' + esc(cat[0]) + '</h3><table><thead><tr><th>Protocol</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Mcap/TVL</th></tr></thead><tbody>' + comps + '</tbody></table><p class="note">' + compNote + '</p>'
+      ? '<h3>Traded comparables in ' + esc(cat[0]) + '</h3><table><thead><tr><th>Protocol</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Mcap/TVL</th></tr></thead><tbody>' + comps + medianRow + '</tbody></table><p class="note">' + compNote + '</p>'
       : '<h3>Traded comparables</h3><p class="note">' + esc(cat[0]) + ' has fewer than 3 traded comparables in the snapshot, so this protocol uses the global median multiple of ' + D.gmed.toFixed(2) + 'x drawn from all traded protocols.</p>';
 
     var steps = r[18].map(function (s, i) {
@@ -248,6 +287,13 @@
     }).join('');
     var tags = (r[15] ? '<span class="tag wl">Watchlist</span>' : '') + (isProduct(r) ? '<span class="tag prod">Traded product</span>' : '');
 
+    var planGlance =
+      '<div class="plan-glance">' +
+      '<span class="pg"><b>' + usd(r[20]) + '</b> budget cap</span>' +
+      '<span class="pg"><b>' + r[19] + ' weeks</b> horizon</span>' +
+      '<span class="pg"><b>' + r[21] + ' min</b> a week</span>' +
+      '<span class="pg"><b>' + r[18].length + ' steps</b>, each costed</span>' +
+      '</div>';
     view.innerHTML =
       '<a class="back" href="#/">← Back to the pre-token radar</a>' +
       '<section class="panel"><div class="detail-head"><h2>' + esc(r[2]) + '</h2>' + tags +
@@ -255,7 +301,7 @@
       '<p class="facts">' + esc(cat[0]) + ' · ' + esc(chainNames(r).join(', ')) + ' · TVL ' + usd(r[5]) + ' · 7-day ' + (r[6] === null ? 'n/a' : (r[6] > 0 ? '+' : '') + r[6].toFixed(1) + '%') +
       ' · tracked since ' + esc(r[16] || 'n/a') + ' (' + ageText(r[7]) + ' with no token recorded)' + (r[15] ? ' · on the 40-protocol watchlist' : '') + '</p>' +
       '<div class="detail-grid"><div><h3>Model breakdown</h3>' + breakdown + compHtml + '</div>' +
-      '<div><h3>Farm plan checklist</h3><ol class="farm">' + steps + '</ol><p class="note">Capital is scaled to this protocol\'s TVL band; every step names its dollar cost and its time. A research checklist, not financial advice.</p></div></div></section>';
+      '<div><h3>Farm plan checklist</h3>' + planGlance + '<ol class="farm">' + steps + '</ol><p class="note">Capital is scaled to this protocol\'s TVL band and bent by its own 7-day move and tracked age; every step names its dollar cost and its time. A research checklist, not financial advice.</p></div></div></section>';
     window.scrollTo(0, 0);
   }
 

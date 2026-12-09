@@ -1,4 +1,4 @@
-// Token launch radar model v2. Every number below is derived from the
+// Token launch radar model v3. Every number below is derived from the
 // sealed snapshot alone; no protocol name is hardcoded anywhere.
 //
 // Board: every protocol that records no token (gecko_id and symbol both
@@ -12,7 +12,9 @@
 // - Category multiple: the median market-cap/TVL ratio of already-trading
 //   protocols in the same category, each ratio winsorized to [0.02, 10]
 //   before the median and the result clamped to [0.1, 4]. A category with
-//   fewer than 3 traded comparables falls back to the global median.
+//   fewer than 3 traded comparables falls back to the global median. The
+//   interquartile range of the winsorized ratios is carried through so the
+//   dashboard can show how tight or scattered each multiple is.
 // - Momentum: a tanh curve on the 7-day TVL change, bounded to about
 //   -15%..+25%, so a one-week spike cannot dominate the ranking.
 // - Age: a modest premium for time tracked with no token recorded,
@@ -29,6 +31,18 @@
 //   pre-token protocols from products of traded tokens.
 // Rows sort by implied value descending (slug breaks ties) and a $1
 // epsilon decrement enforces a strictly decreasing board.
+//
+// Farm plans (v3): every step carries concrete dollars and minutes. The
+// capital tier comes from the protocol's own TVL band; amounts inside the
+// band are picked per protocol, and each product family gets its own
+// numeric parameters (pool splits and range widths for a DEX, LTV and
+// health-factor targets for lending, trade size and leverage caps for
+// perps, a transfer ramp for a bridge, vault splits for yield, tranche
+// sizes for staking, item caps for NFT, collateral ratios for a CDP).
+// The protocol's own 7-day change and tracked age bend the plan: a sharp
+// TVL fall halves the first tranche, a spike stages entries over two
+// weeks, a young listing stretches the test phase. No step is a slogan:
+// each names what to do, what it costs, and how long it takes.
 
 export interface Protocol {
   slug: string;
@@ -73,6 +87,9 @@ export interface BoardRow {
   tvl_dampening: number;
   product_adj: number;
   traded_product: boolean;
+  plan_weeks: number;
+  plan_budget_usd: number;
+  plan_weekly_minutes: number;
 }
 
 export interface CategoryStat {
@@ -81,6 +98,8 @@ export interface CategoryStat {
   median: number | null;
   multiple: number;
   used_global: boolean;
+  p25: number | null;
+  p75: number | null;
 }
 
 export interface LiveRow {
@@ -218,13 +237,36 @@ function gasUsd(chain: string): string {
   return '$0.05-$0.60';
 }
 
-function capitalTier(tvl: number): { range: string; test: string; weeklyGas: string } {
-  if (tvl >= 1_000_000_000) return { range: '$750-$2,500', test: '$25', weeklyGas: '$3-$12' };
-  if (tvl >= 300_000_000) return { range: '$400-$1,500', test: '$25', weeklyGas: '$2-$8' };
-  if (tvl >= 100_000_000) return { range: '$200-$800', test: '$15', weeklyGas: '$1-$6' };
-  if (tvl >= 50_000_000) return { range: '$100-$500', test: '$15', weeklyGas: '$1-$5' };
-  if (tvl >= 20_000_000) return { range: '$50-$250', test: '$10', weeklyGas: '$0.50-$3' };
-  return { range: '$25-$150', test: '$10', weeklyGas: '$0.50-$2' };
+// Capital scaled to the protocol's own TVL band: deeper protocols justify
+// a larger working position, thin ones stay small so the plan never asks
+// for money the venue cannot absorb.
+interface Tier {
+  lo: number;
+  hi: number;
+  test: number;
+  gasLo: number;
+  gasHi: number;
+}
+
+function capitalTier(tvl: number): Tier {
+  if (tvl >= 1_000_000_000) return { lo: 750, hi: 2500, test: 25, gasLo: 3, gasHi: 12 };
+  if (tvl >= 300_000_000) return { lo: 400, hi: 1500, test: 25, gasLo: 2, gasHi: 8 };
+  if (tvl >= 100_000_000) return { lo: 200, hi: 800, test: 15, gasLo: 1, gasHi: 6 };
+  if (tvl >= 50_000_000) return { lo: 100, hi: 500, test: 15, gasLo: 1, gasHi: 5 };
+  if (tvl >= 20_000_000) return { lo: 50, hi: 250, test: 10, gasLo: 1, gasHi: 3 };
+  return { lo: 25, hi: 150, test: 10, gasLo: 1, gasHi: 2 };
+}
+
+function money(n: number): string {
+  return `$${Math.round(n / 5) * 5}`;
+}
+
+// A per-protocol amount inside [lo, hi], rounded to $5 so plans read like
+// amounts a person would actually send.
+function amountIn(lo: number, hi: number, h: number, salt: number): number {
+  const span = Math.max(0, hi - lo);
+  const raw = lo + ((h >>> salt) % 101) / 100 * span;
+  return Math.max(5, Math.round(raw / 5) * 5);
 }
 
 type Family = 'dex' | 'lending' | 'perps' | 'bridge' | 'yield' | 'staking' | 'nft' | 'cdp' | 'other';
@@ -281,201 +323,343 @@ function familyOf(category: string | null): Family {
   }
 }
 
+// Numeric working parameters per family, derived from the tier and a
+// per-protocol hash so two protocols in one category still get different
+// sizes, splits and thresholds.
+interface PlanNums {
+  core: number; // main position dollars
+  second: number; // second-surface dollars
+  test: number;
+  weeklyGas: string;
+  gasTotal: number; // weekly gas midpoint x weeks
+  budget: number; // whole-plan dollar cap
+  weeks: number;
+  minutes: number;
+  // family parameters (only the family's own are used)
+  splitA: number; // percent into leg A
+  rangePct: number; // dex range half-width / generic percent
+  ltv: number; // lending borrow percent
+  health: string; // lending health-factor target
+  tradeSize: number; // perps dollars per trade
+  levCap: number;
+  trades: number;
+  ramp: [number, number, number]; // bridge transfer sizes
+  ratio: number; // cdp collateral percent
+  itemCap: number; // nft max item dollars
+}
+
+function planNums(p: Protocol, h: number): PlanNums {
+  const t = capitalTier(p.tvl_usd);
+  const core = amountIn(t.lo, t.hi, h, 2);
+  const second = Math.max(10, Math.round(core * 0.2 / 5) * 5);
+  const weeks = 8 + (h % 5); // 8-12 week horizon
+  const minutes = 15 + (h % 4) * 5; // 15-30 minutes per session
+  const gasMid = (t.gasLo + t.gasHi) / 2;
+  const budget = Math.round((core + second + gasMid * weeks + t.test) / 10) * 10;
+  return {
+    core,
+    second,
+    test: t.test,
+    weeklyGas: `$${t.gasLo}-$${t.gasHi}`,
+    gasTotal: Math.round(gasMid * weeks / 5) * 5,
+    budget,
+    weeks,
+    minutes,
+    splitA: 60 + (h % 3) * 5, // 60/65/70
+    rangePct: 8 + (h % 4) * 2, // +/-8..14%
+    ltv: 30 + (h % 3) * 5, // 30/35/40
+    health: (1.7 + (h % 3) * 0.15).toFixed(2),
+    tradeSize: Math.max(10, Math.round(core * 0.08 / 5) * 5),
+    levCap: 2 + (h % 2), // 2x or 3x
+    trades: 3 + (h % 2), // 3-4 trades a week
+    ramp: [
+      Math.max(20, Math.round(core * 0.15 / 5) * 5),
+      Math.max(40, Math.round(core * 0.4 / 5) * 5),
+      Math.max(60, Math.round(core * 0.8 / 5) * 5),
+    ],
+    ratio: 210 + (h % 3) * 20, // 210/230/250%
+    itemCap: Math.max(15, Math.round(core * 0.12 / 5) * 5),
+  };
+}
+
 interface Playbook {
-  core: string[];
-  weekly: string[];
-  second: string[];
-  risk: string[];
+  core: ((n: PlanNums) => string)[];
+  weekly: ((n: PlanNums) => string)[];
+  second: ((n: PlanNums) => string)[];
+  risk: ((n: PlanNums) => string)[];
 }
 
 const PLAYBOOKS: Record<Family, Playbook> = {
   dex: {
     core: [
-      'add liquidity to the two deepest pools (one stablecoin pair, one main volatile pair) and route 3-5 real swaps a week through them',
-      'provide liquidity to the highest-volume pool, then swap through the venue twice a week so the account shows both LP and trader activity',
+      (n) => `add ${money(n.core)} of liquidity split ${n.splitA}/${100 - n.splitA}: ${money(n.core * n.splitA / 100)} into the deepest stablecoin pool and ${money(n.core * (100 - n.splitA) / 100)} into the main volatile pair, set a concentrated range about ±${n.rangePct}% around spot, and route 3-5 real swaps a week through the venue`,
+      (n) => `provide ${money(n.core)} to the highest-volume pool in a ±${n.rangePct}% range, then swap through the venue twice a week (about ${money(n.tradeSize)} a swap) so the account shows both LP and trader activity`,
+      (n) => `open two LP positions totalling ${money(n.core)}: ${money(n.core * n.splitA / 100)} in a stable pair for steady fees and ${money(n.core * (100 - n.splitA) / 100)} in the busiest volatile pair inside a ±${n.rangePct}% range, and trade ${n.trades} small swaps a week`,
     ],
     weekly: [
-      'rebalance pool weights and harvest fees or points accrual',
-      'check pool APR and range position; re-centre the range only when price sits outside it for 3 straight days',
+      (n) => `collect accrued fees, check whether price still sits inside the ±${n.rangePct}% range, and re-centre only after 3 straight days outside it (one transaction, about 10 minutes)`,
+      (n) => `compare both pools' APR against last week, harvest fees, and move at most ${money(n.second)} between pools if one APR halves (15 minutes)`,
+      (n) => `review impermanent loss on the volatile leg against holding; if the leg drifts past 40% of the ${money(n.core)} position, trim it back toward ${100 - n.splitA}% (15 minutes)`,
     ],
     second: [
-      'open a second, smaller LP position in a different pool family (for example a long-tail pair) so usage is not one pool deep',
-      'use the venue aggregator or limit-order feature once, with a small order, to cover more of the product surface',
+      (n) => `open a second LP position of ${money(n.second)} in a different pool family (for example a long-tail pair) so usage is not one pool deep`,
+      (n) => `place one ${money(n.tradeSize)} limit order through the venue's limit or aggregator feature and leave it working for a week, covering more of the product surface for about 10 minutes of setup`,
+      (n) => `add ${money(n.second)} to a third pool on a different fee tier, then leave it untouched for 3 weeks so the account shows patience as well as size`,
     ],
     risk: [
-      'impermanent loss on the volatile pair; keep that leg under 30% of the position and exit if pool APR halves for two straight weeks',
-      'range drift turning the LP position into a one-sided bet; pull the volatile leg if it grows past 40% of the deposit',
+      (n) => `impermanent loss on the volatile pair: keep that leg under ${100 - n.splitA + 5}% of the position and exit it if pool APR halves for two straight weeks; a full exit costs about 20 minutes plus two transactions`,
+      (n) => `range drift turning the LP into a one-sided bet: pull the volatile leg if it grows past 40% of the ${money(n.core)} deposit, and never widen the range in a falling market just to stay in range`,
+      (n) => `thin-pool slippage on exit: before adding, simulate selling the full LP share; if price impact tops 1%, halve the volatile leg to ${money(n.core * (100 - n.splitA) / 200)}`,
     ],
   },
   lending: {
     core: [
-      'supply a stablecoin to the largest market, borrow a small amount against it (under 40% loan-to-value), repay, and repeat so both sides of the book see activity',
-      'supply collateral, borrow at a conservative 35% loan-to-value, repay half after two weeks, then borrow again so the account shows a full credit cycle',
+      (n) => `supply ${money(n.core)} of a stablecoin to the largest market, borrow ${money(n.core * n.ltv / 100)} against it (${n.ltv}% loan-to-value), repay after two weeks, and borrow again so both sides of the book see a full credit cycle`,
+      (n) => `supply ${money(n.core)} of collateral, borrow at a conservative ${n.ltv}% loan-to-value, repay half in week 3, then re-borrow in week 5 so the account shows supply, borrow and repayment history`,
+      (n) => `split ${money(n.core)} across two supply markets (${money(n.core * n.splitA / 100)} stablecoin, ${money(n.core * (100 - n.splitA) / 100)} a liquid-staking token), borrow ${money(n.core * n.ltv / 200)} against the stablecoin leg, and repay it inside 14 days`,
     ],
     weekly: [
-      'check collateral health and top up before the health factor drops under 1.6',
-      'review borrow rates and health factor, and repay a slice if the borrow rate jumped',
+      (n) => `check the health factor and top up collateral before it drops under ${n.health}; a top-up is one transaction and about 10 minutes`,
+      (n) => `review supply and borrow rates and the health factor; repay ${money(n.test)} of the borrow if the borrow rate rose more than 3 points since last week (10 minutes)`,
+      (n) => `confirm the health factor stays above ${n.health} and that supply APY still beats the borrow rate; log both numbers in a note (5 minutes)`,
     ],
     second: [
-      'supply a second asset type (for example a liquid-staking token) to a different market so the account is not single-market',
-      'use the protocol borrow side once for a small, fully repaid loan so both supply and borrow history exist',
+      (n) => `supply ${money(n.second)} of a second asset type (for example a liquid-staking token) to a different market so the account is not single-market`,
+      (n) => `run one small ${money(n.test)} borrow-and-repay cycle on a second market inside a single week, so both markets show activity for about 20 minutes of work`,
+      (n) => `move ${money(n.second)} of supply into the protocol's newer market (if one launched) and leave it for 3 weeks, covering the product's growth surface`,
     ],
     risk: [
-      'liquidation if collateral falls fast; keep the buffer above 1.6 health factor and set a price alert (5 minutes to configure, $0 to run)',
-      'rate spikes making the borrow leg expensive; repay in full if borrow APY beats supply APY by 8 points for a week',
+      (n) => `liquidation if collateral falls fast: keep the health factor above ${n.health}, set a price alert (5 minutes to configure, $0 to run), and hold ${money(n.second)} outside the protocol ready to top up within an hour`,
+      (n) => `rate spikes making the borrow leg expensive: repay in full if borrow APY beats supply APY by 8 points for a week; the repay is one transaction and about 10 minutes`,
+      (n) => `oracle or market-freeze risk: never borrow against an asset whose market shows under $1M of available liquidity, and keep the borrow at or under ${n.ltv}% even if the UI allows more`,
     ],
   },
   perps: {
     core: [
-      'open small, fully-collateralised positions in both directions over separate weeks and deposit into the venue liquidity pool if one exists',
-      'trade the most liquid pair with small size three times a week and add margin liquidity if the venue runs a pool',
+      (n) => `fund margin with ${money(n.core)} and trade the most liquid pair at ${money(n.tradeSize)} a trade, ${n.trades} trades a week, leverage at or under ${n.levCap}x, alternating long and short across separate weeks; add ${money(n.second)} to the venue liquidity pool if one exists`,
+      (n) => `open small fully-margined positions of ${money(n.tradeSize)} in both directions over separate weeks (${n.trades} trades a week, max ${n.levCap}x), and deposit ${money(n.second)} into the venue liquidity pool if it runs one`,
+      (n) => `trade only the two deepest pairs: ${money(n.tradeSize)} a trade, ${n.trades} times a week, closing every position the same day for the first two weeks so the account builds volume without overnight risk`,
     ],
     weekly: [
-      'close or roll positions; never leave a leveraged position unattended over a weekend',
-      'review open interest and funding, and flatten before major data releases',
+      (n) => `close or roll every open position and review the week's fills; never leave a leveraged position unattended over a weekend (20 minutes)`,
+      (n) => `check funding rates and open interest, flatten before major data releases, and log total volume traded against the ${money(n.core)} margin (15 minutes)`,
+      (n) => `review slippage on the week's ${n.trades} trades; drop any pair where a ${money(n.tradeSize)} order moved price more than 0.3% (15 minutes)`,
     ],
     second: [
-      'trade a second pair (for example an index or FX pair if listed) at half size so activity spans the book',
-      'try the venue limit-order or TP/SL flow once with a small order to cover the full trading surface',
+      (n) => `trade a second pair (for example an index or FX pair if listed) at half size, ${money(n.tradeSize / 2)} a trade, so activity spans the book`,
+      (n) => `use the venue's limit-order and TP/SL flow once with a ${money(n.tradeSize)} order and let it fill or expire over 3 days, covering the full trading surface for about 10 minutes`,
+      (n) => `deposit ${money(n.second)} into the margin liquidity pool for 3 weeks if one exists; if none does, add a third traded pair at ${money(n.tradeSize / 2)} a trade instead`,
     ],
     risk: [
-      'liquidation and funding-rate flips; keep leverage at or under 3x and size each trade under 5% of the farm budget',
-      'thin books and slippage on exit; trade only pairs where a $100 order moves price under 0.3%',
+      (n) => `liquidation and funding flips: cap leverage at ${n.levCap}x, size each trade under 5% of the ${money(n.core)} margin, and stop trading for the week after two losing trades in a row`,
+      (n) => `thin books and slippage on exit: trade only pairs where a ${money(n.tradeSize)} order moves price under 0.3%, and never market-close into a funding spike`,
+      (n) => `venue and custody risk: withdraw profits weekly so the balance never exceeds ${money(n.core * 1.2)}, and keep the withdrawal test in step 5 non-negotiable`,
     ],
   },
   bridge: {
     core: [
-      'bridge a mid-size amount across the main route, use the funds on the destination chain for a week, then bridge back on a different day so both directions register',
-      'make one transfer on each of the two busiest routes, a few days apart, instead of a single round trip in one sitting',
+      (n) => `bridge on a ramp, not in one shot: ${money(n.ramp[0])} on the main route in week 1, ${money(n.ramp[1])} in week 2, ${money(n.ramp[2])} in week 4, using the funds on the destination chain for a week between crossings so both directions register`,
+      (n) => `make one transfer on each of the two busiest routes (${money(n.ramp[1])} and ${money(n.ramp[0])}), a few days apart, then a ${money(n.ramp[2])} return crossing in week 3 instead of a single round trip in one sitting`,
+      (n) => `cross the main route with ${money(n.ramp[1])}, keep the funds active on the destination chain for 7 days, bridge back ${money(n.ramp[0])}, and repeat the pair once at ${money(n.ramp[2])} in week 5`,
     ],
     weekly: [
-      'make one small transfer (about $20-$50) on a rotating route so activity spreads across weeks, not one day',
-      'check route fees and completion times, then run one transfer on the cheapest healthy route',
+      (n) => `make one small transfer of about ${money(n.ramp[0] / 2)} on a rotating route so activity spreads across weeks, not one day (10 minutes plus the route fee)`,
+      (n) => `check route fees and completion times on the two main routes, then run one ${money(n.ramp[0] / 2)} transfer on the cheaper healthy route (10 minutes)`,
+      (n) => `record each route's fee and settlement time in a note and pick next week's route from the data, keeping one transfer a week (15 minutes)`,
     ],
     second: [
-      'bridge to a third chain the protocol supports, even at small size, so the account covers more of the route map',
-      'use the bridge aggregator or fast-withdrawal option once if offered, and note the fee difference',
+      (n) => `bridge ${money(n.ramp[0] / 2)} to a third chain the protocol supports, even at small size, so the account covers more of the route map`,
+      (n) => `use the bridge aggregator or fast-withdrawal option once for ${money(n.ramp[0])} and note the fee difference against the standard route (15 minutes)`,
+      (n) => `send one ${money(n.ramp[0] / 2)} transfer in the reverse direction of your usual route, so the account shows both directions on two route pairs`,
     ],
     risk: [
-      'bridge contract and relayer risk; never bridge more than you can leave stranded for 7 days, and split transfers over $500 into two',
-      'stuck transfers during congestion; keep the transaction hashes and support links saved, and avoid bridging in the hour after a chain upgrade',
+      (n) => `bridge contract and relayer risk: never bridge more than you can leave stranded for 7 days, and split any transfer over ${money(n.ramp[2])} into two crossings a day apart`,
+      (n) => `stuck transfers during congestion: keep transaction hashes and support links saved, avoid bridging in the hour after a chain upgrade, and never send the ${money(n.ramp[2])} leg until the ${money(n.ramp[1])} leg has settled`,
+      (n) => `route deprecation: check the protocol's status page before each crossing (2 minutes); if a route is paused, wait rather than routing through an unofficial wrapper`,
     ],
   },
   yield: {
     core: [
-      'deposit into the flagship vault, let rewards auto-compound, and add a second smaller deposit two weeks later so the account shows duration, not a single touch',
-      'split the deposit across the flagship vault and one smaller vault, then top up the better performer after a month',
+      (n) => `deposit ${money(n.core)} into the flagship vault, let rewards auto-compound, and add a second deposit of ${money(n.second)} in week 3 so the account shows duration, not a single touch`,
+      (n) => `split ${money(n.core)} across two vaults (${money(n.core * n.splitA / 100)} flagship, ${money(n.core * (100 - n.splitA) / 100)} a smaller vault), then top up the better performer by ${money(n.second)} after a month`,
+      (n) => `deposit ${money(n.core * n.splitA / 100)} into the flagship vault in week 1 and ${money(n.core * (100 - n.splitA) / 100)} into a second strategy in week 2, claiming rewards manually once in week 4 instead of auto-compounding`,
     ],
     weekly: [
-      'review vault APY and any strategy change, and log where capital sits',
-      'compare vault APY against plain lending rates and note any strategy swap',
+      (n) => `review vault APY and any strategy change, and log where the ${money(n.core)} sits; act only if APY moved more than 5 points (10 minutes)`,
+      (n) => `compare vault APY against plain lending rates and note any strategy swap; if the vault trails lending for 2 weeks, plan an exit (15 minutes)`,
+      (n) => `check vault TVL and reward emissions; a TVL drop over 15% in a week triggers the risk review in step 5 (10 minutes)`,
     ],
     second: [
-      'deposit a smaller amount into a second strategy family (for example a stablecoin vault beside a volatile one)',
-      'claim and manually redeposit rewards once instead of auto-compounding, so a claim transaction also registers',
+      (n) => `deposit ${money(n.second)} into a second strategy family (for example a stablecoin vault beside a volatile one) and leave it for at least 3 weeks`,
+      (n) => `claim rewards and manually redeposit them once (about ${money(n.test)} of rewards is enough) instead of auto-compounding, so a claim transaction also registers (10 minutes)`,
+      (n) => `open the protocol's newest vault with ${money(n.second)} in week 3 and hold it alongside the flagship position for the rest of the plan`,
     ],
     risk: [
-      'strategy or depeg risk inside the vault; split across two vaults once the position passes $500 and exit if vault TVL drops 25% in a week',
-      'yield sourced from incentives that can end without notice; treat any APY above 20% as temporary and re-underwrite monthly',
+      (n) => `strategy or depeg risk inside the vault: keep the split across two vaults once the position passes ${money(n.core * 0.8)}, and exit if vault TVL drops 25% in a week; a full exit is two transactions and about 20 minutes`,
+      (n) => `yield sourced from incentives that can end without notice: treat any APY above 20% as temporary, re-underwrite monthly, and never add the ${money(n.second)} top-up while APY is falling`,
+      (n) => `vault contract risk on a young strategy: keep the first deposit at ${money(n.core * n.splitA / 100)} until 4 clean weeks pass, then add the rest`,
     ],
   },
   staking: {
     core: [
-      'stake through the protocol, claim or restake rewards at least twice, and use the receipt token in one partner protocol if supported',
-      'stake a first tranche, restake rewards on a fixed weekly day, and put the receipt token to work in one partner pool',
+      (n) => `stake ${money(n.core)} through the protocol in two tranches (${money(n.core * n.splitA / 100)} now, ${money(n.core * (100 - n.splitA) / 100)} in week 3), restake rewards at least twice, and use the receipt token in one partner protocol if supported`,
+      (n) => `stake a first tranche of ${money(n.core * n.splitA / 100)}, restake rewards on a fixed weekly day, put the receipt token to work in one partner pool, and add ${money(n.core * (100 - n.splitA) / 100)} in week 4`,
+      (n) => `stake ${money(n.core)} and split the receipt token: ${n.splitA}% stays idle earning the base rate, ${100 - n.splitA}% goes into one partner pool, with rewards restaked every week`,
     ],
     weekly: [
-      'check validator or pool performance and restake rewards on a fixed day',
-      'compare the staking APR against direct staking and confirm the receipt token still trades near par',
+      (n) => `check validator or pool performance and restake rewards on a fixed day; skip restaking while rewards are under ${money(n.test / 2)} so gas stays under 5% of the reward (10 minutes)`,
+      (n) => `compare the staking APR against direct staking and confirm the receipt token still trades within 1% of par; log both numbers (10 minutes)`,
+      (n) => `confirm no slashing or downtime events hit your validator set this week, and restake rewards if they top ${money(n.test / 2)} (15 minutes)`,
     ],
     second: [
-      'add a second tranche after two weeks, or stake a second supported asset, so the account shows repeat commitment',
-      'use the receipt token as collateral or LP in one partner protocol at small size',
+      (n) => `stake a second supported asset with ${money(n.second)}, or add a third tranche, so the account shows repeat commitment rather than one deposit`,
+      (n) => `use ${money(n.second)} of the receipt token as collateral or LP in one partner protocol and leave it for 3 weeks`,
+      (n) => `delegate a small ${money(n.test)} test stake to a second validator or pool for two weeks, then consolidate to whichever performed better (20 minutes)`,
     ],
     risk: [
-      'slashing and lock-up risk; confirm the unbonding period before staking and never stake funds needed within that window plus 7 days',
-      'receipt-token depeg against the underlying; exit the partner-pool leg if the receipt trades 2% under par for 3 days',
+      (n) => `slashing and lock-up risk: confirm the unbonding period before staking and never stake funds needed inside that window plus 7 days; the ${money(n.core * (100 - n.splitA) / 100)} second tranche waits until the first rewards land cleanly`,
+      (n) => `receipt-token depeg against the underlying: exit the partner-pool leg if the receipt trades 2% under par for 3 days, and never lever the receipt token`,
+      (n) => `validator concentration: if one validator holds over 20% of the protocol's stake, split the ${money(n.core)} across two pools instead of one`,
     ],
   },
   nft: {
     core: [
-      'buy one low-priced item from an active collection, list it, and complete at least one real sale or accepted offer so the account is a trader, not a window shopper',
-      'place bids on two active collections, win one small item, and relist it so both buy and sell sides register',
+      (n) => `buy one item at or under ${money(n.itemCap)} from an active collection, list it within a week, and complete at least one real sale or accepted offer so the account is a trader, not a window shopper; keep total exposure under ${money(n.core)}`,
+      (n) => `place bids capped at ${money(n.itemCap)} on two active collections, win one small item, and relist it within 10 days so both buy and sell sides register`,
+      (n) => `buy two items at or under ${money(n.itemCap / 2)} each in different collections, list both, and accept the first reasonable offer on one so a completed sale exists inside ${money(n.core)} of budget`,
     ],
     weekly: [
-      'check floor prices and your listings, refresh one listing, and place one fresh bid',
-      'review collection volume, adjust one listing price, and keep bids inside your preset cap',
+      (n) => `check floor prices and your listings, refresh one listing, and place one fresh bid capped at ${money(n.itemCap)} (20 minutes)`,
+      (n) => `review collection volume, adjust one listing price by at most 10%, and keep every bid inside the ${money(n.itemCap)} cap (15 minutes)`,
+      (n) => `sweep your watchlist for items under ${money(n.itemCap)} with real 7-day volume; bid on at most one and log the floor trend (20 minutes)`,
     ],
     second: [
-      'trade in a second collection or category (for example gaming items beside art) at small size',
-      'use the marketplace offer or auction feature once instead of only instant buys',
+      (n) => `trade in a second collection or category (for example gaming items beside art) with a ${money(n.itemCap / 2)} cap, keeping total exposure under ${money(n.core)}`,
+      (n) => `use the marketplace offer or auction feature once with a ${money(n.itemCap / 2)} bid instead of only instant buys, and let it run its full duration`,
+      (n) => `list one item with the marketplace's bundle or trait-filter tools so the account uses the selling surface, not only buying (15 minutes)`,
     ],
     risk: [
-      'illiquidity and wash-traded floors; cap any single item at 10% of the farm budget and assume exit takes days, not minutes',
-      'fake collections and phishing listings; buy only through the verified collection page and double-check contract addresses (5 minutes, $0)',
+      (n) => `illiquidity and wash-traded floors: cap any single item at ${money(n.itemCap)} (about 12% of budget) and assume exit takes days, not minutes; never chase a floor that rose on under 10 sales a week`,
+      (n) => `fake collections and phishing listings: buy only through the verified collection page and double-check contract addresses before signing (5 minutes, $0)`,
+      (n) => `royalty and fee changes mid-hold: recheck the marketplace fee before relisting, and price the exit so fees stay under 5% of the ${money(n.itemCap)} item value`,
     ],
   },
   cdp: {
     core: [
-      'lock collateral, mint the stablecoin at a conservative ratio (above 200%), use it in one partner protocol, then repay part of the debt to show the full cycle',
-      'open a CDP above 220% collateralisation, spend the minted stablecoin in a partner pool for two weeks, then repay and remint once',
+      (n) => `lock ${money(n.core)} of collateral, mint the stablecoin at a ${n.ratio}% collateral ratio (about ${money(n.core * 100 / n.ratio)} minted), use it in one partner protocol for two weeks, then repay part of the debt to show the full cycle`,
+      (n) => `open a CDP with ${money(n.core)} above ${n.ratio}% collateralisation, spend the minted ${money(n.core * 100 / n.ratio)} in a partner pool for two weeks, then repay and remint once at the same ratio`,
+      (n) => `lock ${money(n.core * n.splitA / 100)} and mint at ${n.ratio}%, hold the stablecoin in a partner savings product for 14 days, repay half, and keep the CDP open for the rest of the plan`,
     ],
     weekly: [
-      'check the collateral ratio and the stablecoin peg, and top up collateral if the ratio slides',
-      'watch the peg and your ratio, and repay a slice of debt if the peg trades soft',
+      (n) => `check the collateral ratio and the stablecoin peg; top up ${money(n.test)} of collateral if the ratio slides under ${n.ratio - 20}% (10 minutes)`,
+      (n) => `watch the peg and your ratio, and repay ${money(n.test)} of debt if the peg trades under $0.995 for two days (10 minutes)`,
+      (n) => `confirm the ratio stays above ${n.ratio - 20}% and log the peg's 7-day range; act only on a break, not on noise (5 minutes)`,
     ],
     second: [
-      'open a second, smaller CDP with a different collateral type if supported',
-      'hold the minted stablecoin in a partner savings or LP product for two weeks before repaying',
+      (n) => `open a second, smaller CDP with ${money(n.second)} of a different collateral type if supported, minted at the same ${n.ratio}% ratio`,
+      (n) => `hold ${money(n.second)} of the minted stablecoin in a partner savings or LP product for two weeks before repaying, so usage spans two protocols`,
+      (n) => `repay the full debt once in week 4 and remint at ${n.ratio}% a week later, showing the complete open-close-reopen cycle for about 30 minutes of work`,
     ],
     risk: [
-      'peg loss and liquidation; hold a 15% reserve outside the CDP to top up collateral within an hour if the ratio slides',
-      'governance changing collateral parameters mid-flight; exit if the liquidation ratio is raised or the peg trades under $0.98 for 48 hours',
+      (n) => `peg loss and liquidation: hold a ${money(n.second)} reserve outside the CDP to top up collateral within an hour if the ratio slides toward ${n.ratio - 30}%`,
+      (n) => `governance changing collateral parameters mid-flight: exit if the liquidation ratio is raised or the peg trades under $0.98 for 48 hours; a full close is two transactions and about 20 minutes`,
+      (n) => `collateral price gaps: never run the ratio under ${n.ratio - 20}%, and set a price alert 15% above your liquidation price (5 minutes, $0 to run)`,
     ],
   },
   other: {
     core: [
-      'use the core product the way a real user would: deposit or transact, then return on separate days so the account shows repeated genuine usage',
-      'complete the main user flow end to end, then repeat it on a different day with a slightly larger amount',
+      (n) => `use the core product the way a real user would with ${money(n.core)}: complete the main flow end to end, then return on separate days so the account shows repeated genuine usage rather than one touch`,
+      (n) => `complete the main user flow with a ${money(n.test)} test first, then repeat it at ${money(n.core)} on a different day, and a third time a week later at the same size`,
+      (n) => `put ${money(n.core * n.splitA / 100)} through the core flow in week 1 and ${money(n.core * (100 - n.splitA) / 100)} in week 3, using the product's main feature each time rather than a side quest`,
     ],
     weekly: [
-      'repeat the core action and check for new features, quests or campaigns',
-      'check in, repeat the core action, and note any new feature or campaign',
+      (n) => `repeat the core action at ${money(n.test)}-${money(n.second)} scale and check for new features, quests or campaigns (15 minutes)`,
+      (n) => `check in, repeat the core action, and note any new feature or campaign; keep weekly spend inside the ${n.weeklyGas} gas budget (15 minutes)`,
+      (n) => `review what changed in the product this week and run the core flow once at ${money(n.second)} scale (20 minutes)`,
     ],
     second: [
-      'use a second product surface (a different feature, market or chain) at small size so usage is not one button deep',
-      'complete one optional flow the protocol offers, such as a referral-free quest or a settings action, if it is free',
+      (n) => `use a second product surface (a different feature, market or chain) with ${money(n.second)} so usage is not one button deep`,
+      (n) => `complete one optional flow the protocol offers, such as a free quest or a settings action, and log what it cost in time (about 15 minutes, $0 in fees if it is free)`,
+      (n) => `repeat the core flow on a second chain or market the protocol supports with ${money(n.second)}, mirroring the main position at small size`,
     ],
     risk: [
-      'smart-contract risk on a young protocol; start at the low end of the range and only scale after 4 clean weeks',
-      'thin documentation and shifting rules; keep the position small until the protocol publishes audits or a security page you can verify',
+      (n) => `smart-contract risk on a young protocol: start at the ${money(n.test)} test size and only scale toward ${money(n.core)} after 4 clean weeks with no incident reports`,
+      (n) => `thin documentation and shifting rules: keep the position at or under ${money(n.core)} until the protocol publishes audits or a security page you can verify in 15 minutes of reading`,
+      (n) => `incentive programs ending without notice: treat any reward as a bonus, never as the reason to hold, and recheck the program terms monthly (10 minutes)`,
     ],
   },
 };
 
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
 
-function farmSteps(p: Protocol): string[] {
+// Data-driven bends: the protocol's own 7-day move and tracked age change
+// the plan's pacing, so the plan reflects the snapshot, not just the tier.
+function momentumNote(p: Protocol, n: PlanNums): string {
+  if (p.change_7d === null) {
+    return ` The snapshot reports no 7-day change for this protocol, so keep the ${money(n.test)} test phase a full week before committing the rest.`;
+  }
+  if (p.change_7d <= -10) {
+    return ` TVL fell ${Math.abs(p.change_7d).toFixed(1)}% in the last 7 days: halve the first tranche to ${money(n.core / 2)} and add the rest only after a flat or rising week.`;
+  }
+  if (p.change_7d >= 25) {
+    return ` TVL jumped ${p.change_7d.toFixed(1)}% in 7 days: do not chase it — stage the ${money(n.core)} over two weeks in two equal tranches.`;
+  }
+  if (p.change_7d >= 10) {
+    return ` TVL is up ${p.change_7d.toFixed(1)}% on the week: commit on the normal schedule, but keep the test transaction first.`;
+  }
+  return ` TVL moved ${p.change_7d > 0 ? '+' : ''}${p.change_7d.toFixed(1)}% in 7 days, inside the calm band: commit on the normal schedule.`;
+}
+
+function ageNote(ageDays: number | null, n: PlanNums): string {
+  if (ageDays === null) return '';
+  if (ageDays < 180) {
+    return ` Tracked for only ${ageDays} days with no token recorded: stretch the test phase to two weeks at ${money(n.test)} before scaling.`;
+  }
+  if (ageDays >= 730) {
+    return ` Tracked ${(ageDays / 365).toFixed(1)} years with no token recorded: the longer ${n.weeks}-week horizon is justified, but the weekly cadence still rules.`;
+  }
+  return '';
+}
+
+export interface FarmPlan {
+  steps: string[];
+  weeks: number;
+  budget: number;
+  weeklyMinutes: number;
+}
+
+function farmPlan(p: Protocol, ageDays: number | null, onWatchlist: boolean): FarmPlan {
   const book = PLAYBOOKS[familyOf(p.category)];
   const chains = p.chains.length > 0 ? p.chains : ['Ethereum'];
   const first = chains[0]!;
   const second = chains.length > 1 ? chains[1]! : null;
-  const cap = capitalTier(p.tvl_usd);
   const h = slugHash(p.slug);
-  const weeks = 8 + (h % 5); // 8-12 week horizon
-  const minutes = 15 + (h % 4) * 5; // 15-30 minutes per session
+  const n = planNums(p, h);
   const weekday = WEEKDAYS[h % WEEKDAYS.length]!;
   const chainPlan =
     second === null
       ? `work on ${first} (fees ${gasUsd(first)} per transaction)`
       : `start on ${first} (fees ${gasUsd(first)} per transaction) and mirror a smaller position on ${second} in week 3 (fees ${gasUsd(second)})`;
-  return [
-    `Set up a fresh wallet and fund it with ${cap.range} plus a gas buffer, then ${chainPlan}. Allow about 30 minutes and under $5 in bridge or funding fees for this setup step.`,
-    `Core position: ${pick(book.core, h, 3)}. Start with a ${cap.test} test transaction (about 10 minutes) to verify the flow, then commit the rest of the ${cap.range} range over the following days.`,
-    `Weekly cadence for ${weeks} weeks: every ${weekday}, ${pick(book.weekly, h, 5)}. Budget ${minutes} minutes per session and ${cap.weeklyGas} a week in gas or fees; skip a week rather than forcing a transaction you do not understand.`,
-    `Second surface: ${pick(book.second, h, 7)}. Keep this leg near 20% of the budget (about ${cap.test}-${cap.range.split('-')[0]}) and give it one ${minutes}-minute session in week 2 or 3, then check it during the weekly review.`,
-    `Risk guard and exit: ${pick(book.risk, h, 9)}. At week ${weeks}, withdraw a ${cap.test} test amount to confirm withdrawals work (15 minutes plus gas), then check official claim or snapshot announcements weekly and claim only through the protocol's own site, budgeting 20 minutes for the claim.`,
+  const watchNote = onWatchlist
+    ? ' This protocol sits on the 40-protocol watchlist (at least $50M TVL, no token recorded), so the full tier size is justified.'
+    : '';
+  const steps = [
+    `Set up a fresh wallet and fund it with ${money(n.core)} of working capital plus a ${money(n.test)} test amount and a gas buffer, then ${chainPlan}. Whole-plan budget cap: ${money(n.budget)} over ${n.weeks} weeks. Allow about 30 minutes and under $5 in bridge or funding fees for setup.${watchNote}`,
+    `Core position: ${pick(book.core, h, 3)(n)}. Start with the ${money(n.test)} test transaction (about 10 minutes) to verify the flow end to end, then commit the working capital over the following days.${momentumNote(p, n)}${ageNote(ageDays, n)}`,
+    `Weekly cadence for ${n.weeks} weeks: every ${weekday}, ${pick(book.weekly, h, 5)(n)}. Budget ${n.minutes} minutes per session and ${n.weeklyGas} a week in gas or fees (about ${money(n.gasTotal)} across the plan); skip a week rather than forcing a transaction you do not understand.`,
+    `Second surface: ${pick(book.second, h, 7)(n)}. Give it one ${n.minutes}-minute session in week 2 or 3, then fold it into the weekly review; total second-surface spend stays at or under ${money(n.second)}.`,
+    `Risk guard and exit: ${pick(book.risk, h, 9)(n)}. At week ${n.weeks}, withdraw a ${money(n.test)} test amount to confirm withdrawals work (15 minutes plus gas), then check official claim or snapshot announcements weekly and claim only through the protocol's own site, budgeting 20 minutes for the claim.`,
   ];
+  // A mid-course review on roughly a third of plans: a sixth step that
+  // re-underwrites the position against the plan's own numbers.
+  if (h % 3 === 0) {
+    steps.splice(
+      4,
+      0,
+      `Mid-course review at week ${Math.floor(n.weeks / 2)}: compare what the position earned or cost against the ${money(n.budget)} cap and the ${n.weeklyGas} weekly gas budget (20 minutes). If spend is running over budget or the protocol changed its rules, cut the position to ${money(n.core / 2)} and finish the plan at half size.`,
+    );
+  }
+  return { steps, weeks: n.weeks, budget: n.budget, weeklyMinutes: n.minutes };
 }
 
 // ------------------------------------------------------------- radar build
@@ -509,12 +693,16 @@ export function buildRadar(snap: Snapshot): Radar {
     const med = n > 0 ? median(list) : null;
     const usedGlobal = n < 3;
     const multiple = usedGlobal ? globalMedian : clamp(med!, 0.1, 4);
+    const p25 = n >= 4 ? list[Math.floor((n - 1) * 0.25)]! : null;
+    const p75 = n >= 4 ? list[Math.ceil((n - 1) * 0.75)]! : null;
     return {
       category,
       comp_count: n,
       median: med === null ? null : round4(med),
       multiple: round4(multiple),
       used_global: usedGlobal,
+      p25: p25 === null ? null : round4(p25),
+      p75: p75 === null ? null : round4(p75),
     };
   });
   const statByCategory = new Map(categories.map((c) => [c.category, c]));
@@ -552,12 +740,13 @@ export function buildRadar(snap: Snapshot): Radar {
     if (value >= previous) value = previous - 1; // epsilon decrement on ties
     if (value < 1) value = 1;
     previous = value;
+    const plan = farmPlan(s.p, s.ageDays, watch.has(s.p.slug));
     rows.push({
       slug: s.p.slug,
       name: s.p.name,
       rank: i + 1,
       implied_value_usd: value,
-      farm_steps: farmSteps(s.p),
+      farm_steps: plan.steps,
       category: s.p.category ?? 'Uncategorized',
       chains: s.p.chains.slice(),
       tvl_usd: s.p.tvl_usd,
@@ -574,6 +763,9 @@ export function buildRadar(snap: Snapshot): Radar {
       tvl_dampening: round4(s.damp),
       product_adj: s.prod,
       traded_product: s.prod < 1,
+      plan_weeks: plan.weeks,
+      plan_budget_usd: plan.budget,
+      plan_weekly_minutes: plan.weeklyMinutes,
     });
   });
 
@@ -592,7 +784,7 @@ export function buildRadar(snap: Snapshot): Radar {
   const liveByCategory: Record<string, LiveRow[]> = {};
   for (const row of liveRows) {
     const list = liveByCategory[row.category] ?? [];
-    if (list.length < 4) list.push(row);
+    if (list.length < 5) list.push(row);
     liveByCategory[row.category] = list;
   }
 
@@ -648,7 +840,8 @@ export function boardIssue(rows: BoardRow[], snap: Snapshot): string | null {
 // Compact dashboard data: short keys and row arrays keep zdata.js small.
 // Row layout: [rank, slug, name, catIdx, chainIdx[], tvl, change7d, ageDays,
 //   implied, multiple, momentumAdj, ageAdj, chainAdj, dampening, compCount,
-//   watchlistFlag, listedAt, productAdj, farmSteps[]]
+//   watchlistFlag, listedAt, productAdj, farmSteps[], planWeeks,
+//   planBudgetUsd, planWeeklyMinutes]
 export function dataScript(radar: Radar): string {
   const catNames = radar.categories.map((c) => c.category);
   const catIdx = new Map(catNames.map((c, i) => [c, i]));
@@ -683,6 +876,9 @@ export function dataScript(radar: Radar): string {
     r.listed_at,
     r.product_adj,
     r.farm_steps,
+    r.plan_weeks,
+    r.plan_budget_usd,
+    r.plan_weekly_minutes,
   ]);
   const live = radar.live_top.map((l) => [l.name, l.symbol, catIdx.get(l.category)!, l.tvl_usd, l.mcap_usd, l.ratio]);
   const liveCat: Record<string, unknown[]> = {};
@@ -696,7 +892,7 @@ export function dataScript(radar: Radar): string {
     trading: radar.trading_count,
     wl: [radar.watchlist_covered, radar.watchlist_total],
     gmed: radar.global_median,
-    cats: radar.categories.map((c) => [c.category, c.comp_count, c.median, c.multiple, c.used_global ? 1 : 0]),
+    cats: radar.categories.map((c) => [c.category, c.comp_count, c.median, c.multiple, c.used_global ? 1 : 0, c.p25, c.p75]),
     chains: chainNames,
     rows,
     live,

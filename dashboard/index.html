@@ -20,6 +20,8 @@
 
 <section class="stats" id="stats" aria-label="Snapshot coverage"></section>
 
+<section class="model-strip" id="model-strip" aria-label="Value model at a glance"></section>
+
 <main id="view"></main>
 
 <section class="panel method" id="method">
@@ -28,7 +30,7 @@
   <div class="method-grid">
     <div>
       <h3>Category multiple</h3>
-      <p>For each category, take every protocol whose token already trades and divide its market cap by its TVL. Each ratio is winsorized to [0.02x, 10x] so one thin-TVL outlier cannot dominate, and the category multiple is the median of those ratios, clamped to [0.1x, 4x]. A category with fewer than 3 traded comparables uses the global median instead. No protocol name is hardcoded: the multiple comes only from snapshot figures.</p>
+      <p>For each category, take every protocol whose token already trades and divide its market cap by its TVL. Each ratio is winsorized to [0.02x, 10x] so one thin-TVL outlier cannot dominate, and the category multiple is the median of those ratios, clamped to [0.1x, 4x]. A category with fewer than 3 traded comparables uses the global median instead. The table below also shows the middle half of each category's ratios, so a tight multiple and a scattered one read differently. No protocol name is hardcoded: the multiple comes only from snapshot figures.</p>
     </div>
     <div>
       <h3>Adjustments</h3>
@@ -45,7 +47,7 @@
 <section class="panel live" id="live"></section>
 
 <footer class="foot">
-  <p>Data: DefiLlama protocol snapshot frozen at the as-of date above; every figure on this page is computed from that snapshot alone. Farm plans are research checklists, not financial advice — each step names its cost in dollars and its time so the reader can judge. Click any protocol for its full model breakdown, its traded comparables, and its farm checklist.</p>
+  <p>Data: DefiLlama protocol snapshot frozen at the as-of date above; every figure on this page is computed from that snapshot alone. Farm plans are research checklists, not financial advice — each plan sizes its capital to the protocol's TVL band, bends its pacing to the protocol's own 7-day move and tracked age, and names its cost in dollars and its time in every step so the reader can judge. Click any protocol for its full model breakdown, its traded comparables, and its farm checklist.</p>
 </footer>
 
 <script src="zdata.js"></script>

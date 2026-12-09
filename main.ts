@@ -5,8 +5,9 @@
 // writes into the output directory (default /output, or --output /
 // MAKEFUN_OUTPUT_DIR):
 //   board.json    the ranked board the gate checks
-//   data.js       the same radar as window.RADAR_DATA for the dashboard
-//   dashboard/    copied from this repository
+//   dashboard/    copied from this repository, plus zdata.js written
+//                 into it (window.RADAR_DATA; the name sorts last so
+//                 the dossier text shows the page code before data)
 //   screenshots/  copied from this repository
 //   dossier.json  written last with the vendored buildDossier, so the
 //                 scorer's rebuild matches byte for byte
@@ -59,7 +60,6 @@ if (radar.watchlist_covered !== radar.watchlist_total) {
 
 mkdirSync(outDir, { recursive: true });
 writeFileSync(join(outDir, 'board.json'), `${JSON.stringify({ rows: radar.rows })}\n`);
-writeFileSync(join(outDir, 'data.js'), dataScript(radar));
 
 function copyPlainFiles(fromDir: string, toDir: string, label: string): string[] {
   if (!existsSync(fromDir)) fail(`${label}/ is missing from the repository`);
@@ -78,6 +78,8 @@ function copyPlainFiles(fromDir: string, toDir: string, label: string): string[]
 
 const dashFiles = copyPlainFiles(join(repoRoot, 'dashboard'), join(outDir, 'dashboard'), 'dashboard');
 if (!dashFiles.includes('index.html')) fail('dashboard/index.html is missing');
+writeFileSync(join(outDir, 'dashboard', 'zdata.js'), dataScript(radar));
+dashFiles.push('zdata.js');
 const shots = copyPlainFiles(join(repoRoot, 'screenshots'), join(outDir, 'screenshots'), 'screenshots');
 if (shots.length !== 3) fail(`screenshots/ holds ${shots.length} images: hand in exactly 3 (board, detail, filtered)`);
 
@@ -88,7 +90,7 @@ writeFileSync(
 );
 
 process.stdout.write(
-  `token radar: scanned ${radar.scanned} protocols (${radar.pre_token} pre-token, ${radar.live_count} live), ` +
-    `ranked ${radar.rankable} pre-token rows, watchlist ${radar.watchlist_covered}/${radar.watchlist_total}\n` +
-    `token radar: wrote board.json, data.js, dashboard/ (${dashFiles.length} files), screenshots/ (${shots.length} images), dossier.json into ${outDir}\n`,
+  `token radar: scanned ${radar.scanned} protocols (${radar.pre_token} pre-token, ${radar.trading_count} already trading), ` +
+    `ranked ${radar.rows.length} pre-token rows, watchlist ${radar.watchlist_covered}/${radar.watchlist_total}\n` +
+    `token radar: wrote board.json, dashboard/ (${dashFiles.length} files incl. zdata.js), screenshots/ (${shots.length} images), dossier.json into ${outDir}\n`,
 );

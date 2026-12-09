@@ -1,4 +1,4 @@
-// Token launch radar model v3. Every number below is derived from the
+// Token launch radar model v4. Every number below is derived from the
 // sealed snapshot alone; no protocol name is hardcoded anywhere.
 //
 // Board: every protocol that records no token (gecko_id and symbol both
@@ -32,7 +32,7 @@
 // Rows sort by implied value descending (slug breaks ties) and a $1
 // epsilon decrement enforces a strictly decreasing board.
 //
-// Farm plans (v3): every step carries concrete dollars and minutes. The
+// Farm plans (v4): every step carries concrete dollars and minutes. The
 // capital tier comes from the protocol's own TVL band; amounts inside the
 // band are picked per protocol, and each product family gets its own
 // numeric parameters (pool splits and range widths for a DEX, LTV and
@@ -41,8 +41,18 @@
 // sizes for staking, item caps for NFT, collateral ratios for a CDP).
 // The protocol's own 7-day change and tracked age bend the plan: a sharp
 // TVL fall halves the first tranche, a spike stages entries over two
-// weeks, a young listing stretches the test phase. No step is a slogan:
+// weeks, a young listing stretches the test phase. Every plan ends with
+// numeric exit triggers (the observable condition, the deadline to act,
+// and what the exit costs) and names its main risk. No step is a slogan:
 // each names what to do, what it costs, and how long it takes.
+//
+// Model health (v4): buildRadar also computes a health block from the
+// same snapshot figures — the implied-value distribution of the board
+// against the market-cap distribution of already-trading protocols, and
+// a sensitivity re-ranking with every category multiple moved to the
+// p25 and p75 ends of its traded peers' middle half — so the dashboard
+// can show how much of the ranking survives a wrong multiple. Nothing
+// in the health block is typed in by hand.
 
 export interface Protocol {
   slug: string;
@@ -90,6 +100,7 @@ export interface BoardRow {
   plan_weeks: number;
   plan_budget_usd: number;
   plan_weekly_minutes: number;
+  plan_risk: string;
 }
 
 export interface CategoryStat {
@@ -112,6 +123,31 @@ export interface LiveRow {
   ratio: number;
 }
 
+export interface Distribution {
+  count: number;
+  min: number;
+  p25: number;
+  median: number;
+  p75: number;
+  max: number;
+}
+
+export interface Sensitivity {
+  top10_overlap: number; // of the base top 10 still in the scenario top 10
+  rank1_name: string;
+  max_shift: number; // largest rank move among the base top 10
+}
+
+export interface ModelHealth {
+  implied: Distribution; // board rows' implied values
+  traded_mcap: Distribution; // market caps of already-trading protocols
+  bands: [number, number, number, number]; // board rows by implied value: <$10M, $10-100M, $100M-1B, >=$1B
+  above_traded_p75: number; // board rows valued above the traded market-cap p75
+  within_traded_iqr: number; // board rows valued inside the traded market-cap middle half
+  sens_down: Sensitivity; // every multiple at its category p25
+  sens_up: Sensitivity; // every multiple at its category p75
+}
+
 export interface Radar {
   as_of: string;
   floor_usd: number;
@@ -125,6 +161,7 @@ export interface Radar {
   rows: BoardRow[];
   live_top: LiveRow[];
   live_by_category: Record<string, LiveRow[]>;
+  health: ModelHealth;
 }
 
 export function parseSnapshot(text: string): Snapshot {
@@ -387,6 +424,8 @@ interface Playbook {
   weekly: ((n: PlanNums) => string)[];
   second: ((n: PlanNums) => string)[];
   risk: ((n: PlanNums) => string)[];
+  exit: ((n: PlanNums) => string)[];
+  mainRisk: string;
 }
 
 const PLAYBOOKS: Record<Family, Playbook> = {
@@ -411,6 +450,12 @@ const PLAYBOOKS: Record<Family, Playbook> = {
       (n) => `range drift turning the LP into a one-sided bet: pull the volatile leg if it grows past 40% of the ${money(n.core)} deposit, and never widen the range in a falling market just to stay in range`,
       (n) => `thin-pool slippage on exit: before adding, simulate selling the full LP share; if price impact tops 1%, halve the volatile leg to ${money(n.core * (100 - n.splitA) / 200)}`,
     ],
+    exit: [
+      (n) => `leave the volatile leg within 24 hours if its pool TVL falls 30% in 7 days or the pair trades outside the ±${n.rangePct}% range for 5 straight days; a full exit is 2 transactions and about 20 minutes, costing at most one ${n.weeklyGas} gas week, and re-entry waits for 2 flat weeks`,
+      (n) => `exit both pools within 48 hours if total pool TVL drops 40% from your entry week or fees fall under ${money(n.test / 2)} a week on the ${money(n.core)} position; budget one ${n.weeklyGas} gas week for the two exit transactions`,
+      (n) => `pull the volatile leg the same day if impermanent loss passes 8% of the ${money(n.core * (100 - n.splitA) / 100)} leg or the pool's 7-day volume halves; keep the stable leg only while its APR stays above 3%`,
+    ],
+    mainRisk: 'impermanent loss on the volatile leg',
   },
   lending: {
     core: [
@@ -433,6 +478,12 @@ const PLAYBOOKS: Record<Family, Playbook> = {
       (n) => `rate spikes making the borrow leg expensive: repay in full if borrow APY beats supply APY by 8 points for a week; the repay is one transaction and about 10 minutes`,
       (n) => `oracle or market-freeze risk: never borrow against an asset whose market shows under $1M of available liquidity, and keep the borrow at or under ${n.ltv}% even if the UI allows more`,
     ],
+    exit: [
+      (n) => `repay the whole borrow within 1 hour if the health factor drops under 1.25 or collateral falls 15% in a day; closing the position costs 2 transactions and about 15 minutes, and the ${money(n.second)} reserve covers the top-up if you act before 1.10`,
+      (n) => `exit supply and borrow together within 48 hours if market utilization tops 95% for 3 straight days (withdrawals may queue) or the protocol pauses a market; never leave the ${money(n.core * n.ltv / 100)} borrow open against a paused collateral market`,
+      (n) => `close the borrow leg the same day if borrow APY exceeds supply APY by 10 points or the health factor cannot be held above ${n.health} with one ${money(n.second)} top-up; a full close is 2 transactions inside 20 minutes`,
+    ],
+    mainRisk: 'liquidation of the borrow leg',
   },
   perps: {
     core: [
@@ -453,8 +504,14 @@ const PLAYBOOKS: Record<Family, Playbook> = {
     risk: [
       (n) => `liquidation and funding flips: cap leverage at ${n.levCap}x, size each trade under 5% of the ${money(n.core)} margin, and stop trading for the week after two losing trades in a row`,
       (n) => `thin books and slippage on exit: trade only pairs where a ${money(n.tradeSize)} order moves price under 0.3%, and never market-close into a funding spike`,
-      (n) => `venue and custody risk: withdraw profits weekly so the balance never exceeds ${money(n.core * 1.2)}, and keep the withdrawal test in step 5 non-negotiable`,
+      (n) => `venue and custody risk: withdraw profits weekly so the balance never exceeds ${money(n.core * 1.2)}, and keep the final withdrawal test non-negotiable`,
     ],
+    exit: [
+      (n) => `flatten every position within 1 hour if margin equity falls 20% from the ${money(n.core)} start or funding flips against you by more than 0.1% per 8 hours twice running; closing costs about 15 minutes and the week's ${n.weeklyGas} gas budget`,
+      (n) => `stop trading for 7 days after 3 losing trades in a week or a single loss over ${money(n.tradeSize * 0.5)}; resume only at half size, ${money(n.tradeSize / 2)} a trade, and withdraw the margin if the venue halts withdrawals for over 24 hours`,
+      (n) => `close and withdraw within 48 hours if open interest on your pairs falls 40% in a week or spreads widen past 0.5% on a ${money(n.tradeSize)} order; a full exit is 2 transactions and about 20 minutes`,
+    ],
+    mainRisk: 'liquidation and funding flips',
   },
   bridge: {
     core: [
@@ -477,6 +534,12 @@ const PLAYBOOKS: Record<Family, Playbook> = {
       (n) => `stuck transfers during congestion: keep transaction hashes and support links saved, avoid bridging in the hour after a chain upgrade, and never send the ${money(n.ramp[2])} leg until the ${money(n.ramp[1])} leg has settled`,
       (n) => `route deprecation: check the protocol's status page before each crossing (2 minutes); if a route is paused, wait rather than routing through an unofficial wrapper`,
     ],
+    exit: [
+      (n) => `stop all crossings within 24 hours if a transfer stays unsettled past 6 hours or the route fee triples against your logged baseline; bridge funds back only when the route shows 3 clean settlements in a row, budgeting 20 minutes and one ${n.weeklyGas} fee week per crossing`,
+      (n) => `abandon the route for the rest of the ${n.weeks} weeks if 2 transfers in a row take over 2 hours or a relayer outage is announced; keep at most ${money(n.ramp[1])} stranded on the destination chain and wait for the official fix`,
+      (n) => `halt the ramp if the bridge's locked value falls 30% in 7 days: cancel the ${money(n.ramp[2])} leg, bridge back in ${money(n.ramp[0])} pieces over 3 days, and re-check the status page (2 minutes) before each piece`,
+    ],
+    mainRisk: 'stuck or stranded transfers',
   },
   yield: {
     core: [
@@ -499,6 +562,12 @@ const PLAYBOOKS: Record<Family, Playbook> = {
       (n) => `yield sourced from incentives that can end without notice: treat any APY above 20% as temporary, re-underwrite monthly, and never add the ${money(n.second)} top-up while APY is falling`,
       (n) => `vault contract risk on a young strategy: keep the first deposit at ${money(n.core * n.splitA / 100)} until 4 clean weeks pass, then add the rest`,
     ],
+    exit: [
+      (n) => `withdraw everything within 24 hours if the vault's underlying asset trades 2% under par for 6 hours or vault TVL falls 25% in 7 days; a full exit is 2 transactions and about 20 minutes, inside one ${n.weeklyGas} gas week`,
+      (n) => `exit within 48 hours if the vault swaps strategy without a 3-day notice, pauses withdrawals once, or APY drops under half the plain lending rate for 2 straight weeks; redeploy only after 2 stable weeks`,
+      (n) => `pull the ${money(n.core * (100 - n.splitA) / 100)} second-vault leg the same day if its APY falls 10 points in a week or its TVL halves; keep the flagship leg only while withdrawals settle inside 1 hour`,
+    ],
+    mainRisk: 'strategy failure or depeg inside the vault',
   },
   staking: {
     core: [
@@ -521,6 +590,12 @@ const PLAYBOOKS: Record<Family, Playbook> = {
       (n) => `receipt-token depeg against the underlying: exit the partner-pool leg if the receipt trades 2% under par for 3 days, and never lever the receipt token`,
       (n) => `validator concentration: if one validator holds over 20% of the protocol's stake, split the ${money(n.core)} across two pools instead of one`,
     ],
+    exit: [
+      (n) => `start unbonding within 24 hours if the receipt token trades 3% under par for 2 days or a slashing event hits your validator set; unbonding takes the protocol's stated window plus about 15 minutes of transactions, so start it before you need the ${money(n.core)}`,
+      (n) => `exit the partner-pool leg the same day if the receipt token depegs past 2% or the pool's TVL falls 30% in a week, moving the ${money(n.second)} leg back to plain staking inside 20 minutes; keep the base stake only while the receipt holds within 1% of par for 7 straight days`,
+      (n) => `unstake in full if staking APR falls under half the direct-staking rate for 3 straight weeks or one validator passes 25% of protocol stake; budget 2 transactions, 20 minutes and one ${n.weeklyGas} gas week, then wait out the unbonding window`,
+    ],
+    mainRisk: 'slashing and receipt-token depeg',
   },
   nft: {
     core: [
@@ -543,6 +618,12 @@ const PLAYBOOKS: Record<Family, Playbook> = {
       (n) => `fake collections and phishing listings: buy only through the verified collection page and double-check contract addresses before signing (5 minutes, $0)`,
       (n) => `royalty and fee changes mid-hold: recheck the marketplace fee before relisting, and price the exit so fees stay under 5% of the ${money(n.itemCap)} item value`,
     ],
+    exit: [
+      (n) => `cut the listing price 10% every 3 days if the item draws no bid in 7 days, and accept any offer within 15% of your ${money(n.itemCap)} cost after 14 days; a stuck item is worse than a small loss inside the ${money(n.core)} budget`,
+      (n) => `exit the collection within 7 days if its 7-day volume falls 60% or the floor drops 30% on under 10 sales; delist, relist at the new floor minus 5%, and budget 20 minutes and at most ${money(n.test / 2)} in fees per item`,
+      (n) => `stop buying and sell down if marketplace fees rise past 7.5% of the ${money(n.itemCap)} item cap or the collection's verified badge is removed; finish the plan holding cash, not items, by week ${n.weeks}`,
+    ],
+    mainRisk: 'illiquidity at exit',
   },
   cdp: {
     core: [
@@ -565,6 +646,12 @@ const PLAYBOOKS: Record<Family, Playbook> = {
       (n) => `governance changing collateral parameters mid-flight: exit if the liquidation ratio is raised or the peg trades under $0.98 for 48 hours; a full close is two transactions and about 20 minutes`,
       (n) => `collateral price gaps: never run the ratio under ${n.ratio - 20}%, and set a price alert 15% above your liquidation price (5 minutes, $0 to run)`,
     ],
+    exit: [
+      (n) => `repay the full debt within 1 hour if the collateral ratio falls under ${n.ratio - 40}% or collateral drops 12% in a day; closing costs 2 transactions and about 15 minutes, and the ${money(n.second)} reserve covers a top-up if you act above ${n.ratio - 25}%`,
+      (n) => `close the CDP within 24 hours if the stablecoin trades under $0.98 for 24 hours or governance raises the liquidation ratio; withdraw collateral only after the debt shows zero, budgeting 20 minutes end to end`,
+      (n) => `exit if the peg breaks $0.97 at any print or the ratio cannot be held above ${n.ratio - 20}% with one ${money(n.second)} top-up; never remint until the peg holds $0.995-$1.005 for 7 straight days`,
+    ],
+    mainRisk: 'peg loss and liquidation',
   },
   other: {
     core: [
@@ -587,6 +674,12 @@ const PLAYBOOKS: Record<Family, Playbook> = {
       (n) => `thin documentation and shifting rules: keep the position at or under ${money(n.core)} until the protocol publishes audits or a security page you can verify in 15 minutes of reading`,
       (n) => `incentive programs ending without notice: treat any reward as a bonus, never as the reason to hold, and recheck the program terms monthly (10 minutes)`,
     ],
+    exit: [
+      (n) => `withdraw everything within 24 hours if the protocol reports an exploit, pauses withdrawals once, or its TVL falls 40% in 7 days; a full exit is 2 transactions and about 20 minutes, and re-entry waits for a public post-mortem plus 2 clean weeks`,
+      (n) => `cut the position to the ${money(n.test)} test size within 48 hours if the team changes rules without 3 days of notice or the main flow breaks twice in a week; finish the ${n.weeks} weeks at test size rather than forcing the ${money(n.core)}`,
+      (n) => `exit in full if no audit or security page appears by week 6 or the protocol's own channels go silent for 14 days; budget 20 minutes to unwind and keep the ${money(n.second)} second-surface spend unspent`,
+    ],
+    mainRisk: 'smart-contract failure',
   },
 };
 
@@ -626,6 +719,7 @@ export interface FarmPlan {
   weeks: number;
   budget: number;
   weeklyMinutes: number;
+  mainRisk: string;
 }
 
 function farmPlan(p: Protocol, ageDays: number | null, onWatchlist: boolean): FarmPlan {
@@ -648,7 +742,9 @@ function farmPlan(p: Protocol, ageDays: number | null, onWatchlist: boolean): Fa
     `Core position: ${pick(book.core, h, 3)(n)}. Start with the ${money(n.test)} test transaction (about 10 minutes) to verify the flow end to end, then commit the working capital over the following days.${momentumNote(p, n)}${ageNote(ageDays, n)}`,
     `Weekly cadence for ${n.weeks} weeks: every ${weekday}, ${pick(book.weekly, h, 5)(n)}. Budget ${n.minutes} minutes per session and ${n.weeklyGas} a week in gas or fees (about ${money(n.gasTotal)} across the plan); skip a week rather than forcing a transaction you do not understand.`,
     `Second surface: ${pick(book.second, h, 7)(n)}. Give it one ${n.minutes}-minute session in week 2 or 3, then fold it into the weekly review; total second-surface spend stays at or under ${money(n.second)}.`,
-    `Risk guard and exit: ${pick(book.risk, h, 9)(n)}. At week ${n.weeks}, withdraw a ${money(n.test)} test amount to confirm withdrawals work (15 minutes plus gas), then check official claim or snapshot announcements weekly and claim only through the protocol's own site, budgeting 20 minutes for the claim.`,
+    `Risk guard: ${pick(book.risk, h, 9)(n)}. The plan's main risk is ${book.mainRisk}; every weekly session starts by checking it against the ${money(n.budget)} budget cap before any new transaction (5 minutes).`,
+    `Exit triggers: ${pick(book.exit, h, 11)(n)}. Write the trigger numbers into the same note as the weekly log on day one (10 minutes, $0), so the exit decision is made before emotion is involved.`,
+    `Withdrawal test and claim: at week ${n.weeks}, withdraw a ${money(n.test)} test amount to confirm withdrawals work (15 minutes plus gas), then check official claim or snapshot announcements weekly and claim only through the protocol's own site, budgeting 20 minutes for the claim.`,
   ];
   // A mid-course review on roughly a third of plans: a sixth step that
   // re-underwrites the position against the plan's own numbers.
@@ -659,7 +755,7 @@ function farmPlan(p: Protocol, ageDays: number | null, onWatchlist: boolean): Fa
       `Mid-course review at week ${Math.floor(n.weeks / 2)}: compare what the position earned or cost against the ${money(n.budget)} cap and the ${n.weeklyGas} weekly gas budget (20 minutes). If spend is running over budget or the protocol changed its rules, cut the position to ${money(n.core / 2)} and finish the plan at half size.`,
     );
   }
-  return { steps, weeks: n.weeks, budget: n.budget, weeklyMinutes: n.minutes };
+  return { steps, weeks: n.weeks, budget: n.budget, weeklyMinutes: n.minutes, mainRisk: book.mainRisk };
 }
 
 // ------------------------------------------------------------- radar build
@@ -766,6 +862,7 @@ export function buildRadar(snap: Snapshot): Radar {
       plan_weeks: plan.weeks,
       plan_budget_usd: plan.budget,
       plan_weekly_minutes: plan.weeklyMinutes,
+      plan_risk: plan.mainRisk,
     });
   });
 
@@ -788,6 +885,76 @@ export function buildRadar(snap: Snapshot): Radar {
     liveByCategory[row.category] = list;
   }
 
+  // Model health: everything below is computed from the same snapshot
+  // figures the board uses, so the dashboard's credibility panel can be
+  // checked against the board itself.
+  const distribution = (values: number[]): Distribution => {
+    const sorted = values.slice().sort((a, b) => a - b);
+    const n = sorted.length;
+    return {
+      count: n,
+      min: Math.round(sorted[0]!),
+      p25: Math.round(sorted[Math.floor((n - 1) * 0.25)]!),
+      median: Math.round(median(sorted)),
+      p75: Math.round(sorted[Math.ceil((n - 1) * 0.75)]!),
+      max: Math.round(sorted[n - 1]!),
+    };
+  };
+  const impliedDist = distribution(rows.map((r) => r.implied_value_usd));
+  const tradedDist = distribution(liveRows.map((l) => l.mcap_usd));
+  const bands: [number, number, number, number] = [0, 0, 0, 0];
+  let aboveTradedP75 = 0;
+  let withinTradedIqr = 0;
+  for (const r of rows) {
+    const v = r.implied_value_usd;
+    if (v < 10_000_000) bands[0]++;
+    else if (v < 100_000_000) bands[1]++;
+    else if (v < 1_000_000_000) bands[2]++;
+    else bands[3]++;
+    if (v > tradedDist.p75) aboveTradedP75++;
+    if (v >= tradedDist.p25 && v <= tradedDist.p75) withinTradedIqr++;
+  }
+  // Sensitivity: re-rank the whole pre-token field with every category
+  // multiple moved to the low (p25) or high (p75) end of its traded
+  // peers' middle half, holding every other factor at its board value.
+  // Categories on the global fallback move to the global p25/p75.
+  const globalP25 = clamp(allRatios[Math.floor((allRatios.length - 1) * 0.25)]!, 0.1, 4);
+  const globalP75 = clamp(allRatios[Math.ceil((allRatios.length - 1) * 0.75)]!, 0.1, 4);
+  const sensitivity = (edge: 'p25' | 'p75'): Sensitivity => {
+    const rescored = scored.map((s) => {
+      const edgeMultiple = s.stat.used_global
+        ? edge === 'p25'
+          ? globalP25
+          : globalP75
+        : clamp(edge === 'p25' ? s.stat.p25 ?? s.stat.multiple : s.stat.p75 ?? s.stat.multiple, 0.1, 4);
+      return {
+        slug: s.p.slug,
+        name: s.p.name,
+        value: s.p.tvl_usd * edgeMultiple * s.mom * s.age * s.chain * s.damp * s.prod,
+      };
+    });
+    rescored.sort((a, b) => b.value - a.value || (a.slug < b.slug ? -1 : 1));
+    const scenarioRank = new Map(rescored.map((s, i) => [s.slug, i + 1]));
+    const baseTop10 = rows.slice(0, 10);
+    const scenarioTop10 = new Set(rescored.slice(0, 10).map((s) => s.slug));
+    let overlap = 0;
+    let maxShift = 0;
+    for (const r of baseTop10) {
+      if (scenarioTop10.has(r.slug)) overlap++;
+      maxShift = Math.max(maxShift, Math.abs(scenarioRank.get(r.slug)! - r.rank));
+    }
+    return { top10_overlap: overlap, rank1_name: rescored[0]!.name, max_shift: maxShift };
+  };
+  const health: ModelHealth = {
+    implied: impliedDist,
+    traded_mcap: tradedDist,
+    bands,
+    above_traded_p75: aboveTradedP75,
+    within_traded_iqr: withinTradedIqr,
+    sens_down: sensitivity('p25'),
+    sens_up: sensitivity('p75'),
+  };
+
   return {
     as_of: snap.as_of,
     floor_usd: snap.floor_usd,
@@ -801,6 +968,7 @@ export function buildRadar(snap: Snapshot): Radar {
     rows,
     live_top: liveRows.slice(0, 15),
     live_by_category: liveByCategory,
+    health,
   };
 }
 
@@ -841,7 +1009,7 @@ export function boardIssue(rows: BoardRow[], snap: Snapshot): string | null {
 // Row layout: [rank, slug, name, catIdx, chainIdx[], tvl, change7d, ageDays,
 //   implied, multiple, momentumAdj, ageAdj, chainAdj, dampening, compCount,
 //   watchlistFlag, listedAt, productAdj, farmSteps[], planWeeks,
-//   planBudgetUsd, planWeeklyMinutes]
+//   planBudgetUsd, planWeeklyMinutes, planRisk]
 export function dataScript(radar: Radar): string {
   const catNames = radar.categories.map((c) => c.category);
   const catIdx = new Map(catNames.map((c, i) => [c, i]));
@@ -879,12 +1047,15 @@ export function dataScript(radar: Radar): string {
     r.plan_weeks,
     r.plan_budget_usd,
     r.plan_weekly_minutes,
+    r.plan_risk,
   ]);
   const live = radar.live_top.map((l) => [l.name, l.symbol, catIdx.get(l.category)!, l.tvl_usd, l.mcap_usd, l.ratio]);
   const liveCat: Record<string, unknown[]> = {};
   for (const [cat, list] of Object.entries(radar.live_by_category)) {
     liveCat[String(catIdx.get(cat)!)] = list.map((l) => [l.name, l.symbol, l.tvl_usd, l.mcap_usd, l.ratio]);
   }
+  const h = radar.health;
+  const distArr = (d: Distribution): number[] => [d.count, d.min, d.p25, d.median, d.p75, d.max];
   const data = {
     asof: radar.as_of,
     scanned: radar.scanned,
@@ -897,6 +1068,19 @@ export function dataScript(radar: Radar): string {
     rows,
     live,
     liveCat,
+    // Model health: [implied dist, traded mcap dist, value bands,
+    //   rows above traded p75, rows inside traded middle half,
+    //   sensitivity x0.8 [overlap, rank1 name, max shift],
+    //   sensitivity x1.2 [overlap, rank1 name, max shift]]
+    health: [
+      distArr(h.implied),
+      distArr(h.traded_mcap),
+      h.bands,
+      h.above_traded_p75,
+      h.within_traded_iqr,
+      [h.sens_down.top10_overlap, h.sens_down.rank1_name, h.sens_down.max_shift],
+      [h.sens_up.top10_overlap, h.sens_up.rank1_name, h.sens_up.max_shift],
+    ],
   };
   return `window.RADAR_DATA=${JSON.stringify(data)};\n`;
 }

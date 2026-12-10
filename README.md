@@ -6,7 +6,7 @@
 
 A token launch radar built for the make.fun token-radar-01 bounty. It reads a frozen DefiLlama snapshot of 758 protocols, ranks every protocol that records no token (342 rows, including all 40 watchlist protocols) by an implied token value derived only from snapshot figures, and gives each row a concrete farm plan with costs and times. The dashboard leads with its evidence: a leave-one-out backtest of the value model on the traded protocols that report a market cap.
 
-## The model (v5)
+## The model (v6)
 
 `implied value = size curve(TVL) x category offset x momentum x age x chain breadth`, where `size curve(TVL) = exp(a) x TVL^b`.
 
@@ -18,7 +18,7 @@ Protocols whose token already trades are never ranked; they fit the curve and ap
 
 ## The evidence
 
-The snapshot carries no launch outcomes, so the model is validated where outcomes exist. Each labelled peer is predicted by a model fitted without it (leave-one-out), and three models race on that protocol: the v5 size curve, the flat category-median multiple, and a TVL-only global median. The dashboard reports median log error, the share predicted within 2x and 3x, Spearman correlation, calibration quintiles (predicted vs actual medians), and an AUC for spotting tokens at or above $100M market cap. The top predicted quintile overpredicts at the median, and the dashboard says so on its first screen: top board values carry that haircut.
+The snapshot carries no launch outcomes, so the model is validated where outcomes exist. Each labelled peer is predicted by a model fitted without it (leave-one-out), and three models race on that protocol: the v5 size curve, the flat category-median multiple, and a TVL-only global median. The dashboard reports median log error, the share predicted within 2x and 3x, Spearman correlation, calibration quintiles (predicted vs actual medians), percentile calibration by decile with an 80% residual band and its measured coverage, top-20 precision against both baselines, and an AUC for spotting tokens at or above $100M market cap. Farm expected value weights a labelled 5%-pool scenario by each category's snapshot token-record rate (shrunk toward the global rate), giving a per-farmer EV range and a breakeven farmer count; every plan ends with that check as a costed step. Detail pages flag any snapshot field the protocol did not report and name the neutral factor used in its place. The top predicted quintile overpredicts at the median, and the dashboard says so on its first screen: top board values carry that haircut.
 
 Two more snapshot-derived layers sit on every row. Peer odds come from a logistic model fitted on the labelled peers: the chance a protocol's market-cap/TVL would land above its category median, reported with its own leave-one-out AUC and quartile calibration. Bootstrap rank ranges come from 240 seeded refits that resample the labelled peers with replacement and re-rank the board; the top 40 rows carry a p10-p90 rank range and a top-10 frequency instead of a false point estimate. Pro-rata farm economics are labelled scenario arithmetic: if a launch set aside 2%, 5% or 10% of the implied value for farmers and split it equally among 1,000, 10,000 or 50,000 of them, one farmer's share is pool divided by farmers, set against the plan's own budget cap with a breakeven farmer count.
 

@@ -12,7 +12,7 @@
     <div class="mark" aria-hidden="true"><span class="ring r1"></span><span class="ring r2"></span><span class="sweep"></span><span class="blip"></span></div>
     <div>
       <h1>Token Launch Radar</h1>
-      <p class="sub">Every protocol that records no token, ranked by implied token value — with a costed farm plan for each.</p>
+      <p class="sub">Pre-token protocols ranked by implied value, each with a costed farm plan.</p>
     </div>
   </div>
   <div class="meta" id="meta"></div>
@@ -34,24 +34,25 @@
   <div class="method-grid">
     <div>
       <h3>Huber size curve</h3>
-      <p>Take every traded protocol that reports both a market cap and TVL and fit log(market cap) against log(TVL) with Huber regression, which downweights extreme market caps instead of letting them bend the line. The fitted slope is well under 1: doubling TVL multiplies value by less than 2, so a flat market-cap/TVL multiple would overvalue mega-TVL protocols and undervalue small ones. The backtest above races this curve against the flat multiple on the same leave-one-out protocol.</p>
+      <p>Fit log(market cap) against log(TVL) over traded peers with Huber regression, which downweights extreme market caps. The slope is well under 1: doubling TVL multiplies value by less than 2, so a flat multiple would overvalue mega-TVL protocols and undervalue small ones. The backtest above races this curve against the flat multiple, leave-one-out.</p>
     </div>
     <div>
       <h3>Category offset &amp; adjustments</h3>
-      <p>Each category shifts the curve by the median log residual of its traded peers, shrunk by n/(n+5) so two peers move it a little and fifteen move it most of the way. Momentum follows the 7-day TVL change on a tanh curve bounded to about &minus;15%..+25%. Age adds a premium for time tracked with no token recorded, capped at +12%. Chain breadth adds 1.5% per extra chain, capped at +7.5%. No protocol name is hardcoded: every parameter comes from snapshot figures.</p>
+      <p>Each category shifts the curve by its traded peers' median log residual, shrunk n/(n+5). Momentum follows the 7-day TVL change on a tanh curve (&minus;15%..+25%); age adds up to +12% for time tracked with no token recorded; chains add 1.5% each. No protocol name is hardcoded.</p>
     </div>
     <div>
       <h3>Who is ranked, and the odds</h3>
-      <p>The board ranks every protocol that records no token — all 342, including the full 40-protocol watchlist. Traded protocols are never ranked; they fit the curve and are listed below as comparables. Wrapped, staked, bridged or exchange products of a traded token are discounted &times;0.08 and tagged. Each row also carries peer odds: a logistic model's chance that the protocol's market-cap/TVL would land above its category median. Big protocols lead on value yet often trail on odds, because large peers rarely carry a high ratio — the two numbers answer different questions. &ldquo;Records no token&rdquo; describes the snapshot's record, not proof that no token exists.</p>
+      <p>The board ranks all 342 protocols recording no token, including the full 40-protocol watchlist. Traded protocols fit the curve and appear as comparables, never ranked. Wrapped/staked/bridged products of traded tokens are discounted &times;0.08 and tagged. Peer odds (logistic model) estimate landing above the category median ratio — big protocols lead on value yet trail on odds. &ldquo;Records no token&rdquo; is the snapshot's record, not proof none exists.</p>
     </div>
   </div>
+  <div id="method-extra"></div>
   <div id="cat-table"></div>
 </section>
 
 <section class="panel live" id="live"></section>
 
 <footer class="foot">
-  <p>Data: DefiLlama protocol snapshot frozen at the as-of date above; every figure on this page is computed from that snapshot alone. Farm plans are research checklists, not financial advice — each plan sizes its capital to the protocol's TVL band, bends its pacing to the protocol's own 7-day move and tracked age, names its cost in dollars and its time in every step, and ends with numeric exit triggers so the reader can judge. Click any protocol for its full model breakdown, its traded comparables, and its farm checklist; tick two rows' compare boxes to set protocols side by side, or export the current filter as CSV. Keyboard: press / to jump to search, Esc to return to the board.</p>
+  <p>Data: DefiLlama snapshot frozen at the as-of date above; every figure is computed from it alone. Farm plans are research checklists, not financial advice: capital sized to the TVL band, pacing bent by the protocol's own 7-day move and age, every step costed in dollars and time, ending with numeric exit triggers and an expected-value check. Click a protocol for its breakdown; tick two compare boxes for side-by-side; export the filter as CSV. Keys: / search, Esc board.</p>
 </footer>
 
 <script src="zdata.js"></script>

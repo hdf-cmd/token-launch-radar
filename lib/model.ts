@@ -120,6 +120,10 @@ export interface BoardRow {
   breakeven_farmers: number; // farmers sharing a 5%-of-value pool pro-rata at which EV = plan budget
   ev_10k_usd: number; // pro-rata EV of a 5% pool split among 10,000 equal farmers
   peer_tvl_pct: number; // percentile of this TVL among the category's labelled peers (global peers if none)
+  ev_rate: number; // share of the category's snapshot protocols that record a token, shrunk toward the global rate
+  ev_lo_usd: number; // launch-rate-weighted EV of a 5% pool split among 50,000 farmers
+  ev_hi_usd: number; // launch-rate-weighted EV of a 5% pool split among 1,000 farmers
+  data_flags: number; // missing snapshot fields bitmask: 1 change_7d, 2 listed_at, 4 category
 }
 
 export interface CategoryStat {
@@ -178,6 +182,11 @@ export interface Evidence {
   odds_calib: [number, number, number][]; // quartiles by odds: [n, mean predicted prob, actual rate]
   bootstrap_runs: number;
   boot_top10_stable: number; // base top-10 rows in the top 10 in at least half the refits
+  pct_calib: [number, number, number, number, number, number][]; // deciles by predicted value: [n, predicted percentile, median actual percentile, actual p25 pct, actual p75 pct, share inside the 80% residual band]
+  band_lo: number; // 10th percentile of log(actual/pred) over the LOO backtest, as a factor
+  band_hi: number; // 90th percentile of the same, as a factor
+  band_coverage: number; // share of peers whose actual value fell inside pred x [band_lo, band_hi]
+  top_hit: [number, number, number]; // precision@20: predicted top 20 that are truly top 20, for v5 / category-median / TVL-only
 }
 
 export interface ModelHealth {
@@ -1059,6 +1068,23 @@ export function buildRadar(snap: Snapshot): Radar {
   });
   const statByCategory = new Map(categories.map((c) => [c.category, c]));
 
+  // Category token-record rate: of the snapshot protocols in a
+  // category, the share that already record a token. It is the only
+  // launch-frequency evidence the snapshot carries, so farm EV
+  // weights the pro-rata pool by it (shrunk toward the global rate
+  // with 10 pseudo-protocols so thin categories stay honest).
+  const globalTokenRate = trading.length / Math.max(snap.protocols.length, 1);
+  const launchByCategory = new Map<string, { rate: number; traded: number; total: number }>();
+  for (const name of categoryNames) {
+    const inCat = snap.protocols.filter((q) => (q.category ?? 'Uncategorized') === name);
+    const tradedN = inCat.filter((q) => !recordsNoToken(q)).length;
+    launchByCategory.set(name, {
+      rate: round4((tradedN + 10 * globalTokenRate) / (inCat.length + 10)),
+      traded: tradedN,
+      total: inCat.length,
+    });
+  }
+
   // Peer-odds model: relative log TVL is measured against the
   // category's labelled peers (global median when the category has
   // none), the label is a ratio at or above the category median.
@@ -1130,12 +1156,19 @@ export function buildRadar(snap: Snapshot): Radar {
     if (value < 1) value = 1;
     previous = value;
     const plan = farmPlan(s.p, s.ageDays, watch.has(s.p.slug));
+    const launch = launchByCategory.get(s.p.category ?? 'Uncategorized')!;
+    const evLo = Math.round((launch.rate * value * 0.05) / 50000);
+    const evHi = Math.round((launch.rate * value * 0.05) / 1000);
+    const beFarmers = Math.max(1, Math.round((launch.rate * value * 0.05) / Math.max(plan.budget, 1)));
+    const money = (n: number): string => '$' + String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    const evStep =
+      `expected-value check before week 3: ${launch.traded} of ${launch.total} ${s.p.category ?? 'Uncategorized'} protocols in this snapshot already record a token (${Math.round(launch.rate * 100)}% after shrinkage); weighting a 5% farmer pool of ${money(value * 0.05)} by that rate pays about ${money(evLo)}-${money(evHi)} per farmer across 50,000-1,000 farmers against the ${money(plan.budget)} cap, so the plan breaks even while farmers stay under ${String(beFarmers).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}; recheck the rate after 2 weeks and stop adding capital if it halves`;
     rows.push({
       slug: s.p.slug,
       name: s.p.name,
       rank: i + 1,
       implied_value_usd: value,
-      farm_steps: plan.steps,
+      farm_steps: [...plan.steps, evStep],
       category: s.p.category ?? 'Uncategorized',
       chains: s.p.chains.slice(),
       tvl_usd: s.p.tvl_usd,
@@ -1167,9 +1200,13 @@ export function buildRadar(snap: Snapshot): Radar {
       // Pro-rata scenario arithmetic: a pool of 5% of the implied
       // value shared equally among N farmers. Breakeven is the N at
       // which one farmer's share equals this plan's budget cap.
-      breakeven_farmers: Math.max(1, Math.round((value * 0.05) / Math.max(plan.budget, 1))),
+      breakeven_farmers: beFarmers,
       ev_10k_usd: Math.round((value * 0.05) / 10000),
       peer_tvl_pct: peerTvlPctOf(s.p),
+      ev_rate: launch.rate,
+      ev_lo_usd: evLo,
+      ev_hi_usd: evHi,
+      data_flags: (s.p.change_7d === null ? 1 : 0) | (s.p.listed_at === null ? 2 : 0) | (s.p.category === null ? 4 : 0),
     });
   });
 
@@ -1311,6 +1348,37 @@ export function buildRadar(snap: Snapshot): Radar {
       Math.round(median(chunk.map((i) => actual[i]!).sort((x, y) => x - y))),
     ]);
   }
+  // Percentile calibration: deciles by predicted value against the
+  // percentile the actual market cap truly holds among peers. A
+  // calibrated model keeps median actual percentile near the
+  // predicted one; the 80% residual band (10th-90th percentile of
+  // log(actual/pred)) says how wide honest error bars run.
+  const actualOrder = labelled.map((_, i) => i).sort((x, y) => actual[x]! - actual[y]!);
+  const actualPct = new Array<number>(labelled.length);
+  actualOrder.forEach((idx, rank) => { actualPct[idx] = rank / Math.max(labelled.length - 1, 1); });
+  const logResid = predV5.map((p, i) => Math.log(actual[i]! / p)).sort((x, y) => x - y);
+  const bandLoF = Math.exp(logResid[Math.floor((logResid.length - 1) * 0.1)]!);
+  const bandHiF = Math.exp(logResid[Math.ceil((logResid.length - 1) * 0.9)]!);
+  const inBand = (i: number): boolean => actual[i]! >= predV5[i]! * bandLoF && actual[i]! <= predV5[i]! * bandHiF;
+  const pctCalib: [number, number, number, number, number, number][] = [];
+  for (let k = 0; k < 10; k++) {
+    const chunk = byPred.slice(Math.floor((k * byPred.length) / 10), Math.floor(((k + 1) * byPred.length) / 10));
+    const pcts = chunk.map((i) => actualPct[i]!).sort((x, y) => x - y);
+    pctCalib.push([
+      chunk.length,
+      round4((k + 0.5) / 10),
+      round4(median(pcts)),
+      round4(pcts[Math.floor((pcts.length - 1) * 0.25)]!),
+      round4(pcts[Math.ceil((pcts.length - 1) * 0.75)]!),
+      round4(chunk.filter(inBand).length / Math.max(chunk.length, 1)),
+    ]);
+  }
+  const bandCoverage = round4(labelled.filter((_, i) => inBand(i)).length / Math.max(labelled.length, 1));
+  const top20Actual = new Set(actualOrder.slice(-20));
+  const hitAt20 = (pred: number[]): number => {
+    const top = labelled.map((_, i) => i).sort((x, y) => pred[y]! - pred[x]!).slice(0, 20);
+    return round4(top.filter((i) => top20Actual.has(i)).length / 20);
+  };
   // Peer-odds leave-one-out: refit the logistic model without each
   // peer, then score it; quartiles compare predicted chance with the
   // rate that actually landed above its category median.
@@ -1351,6 +1419,11 @@ export function buildRadar(snap: Snapshot): Radar {
     odds_calib: oddsCalib,
     bootstrap_runs: BOOT_RUNS,
     boot_top10_stable: rows.slice(0, 10).filter((r) => (r.top10_freq ?? 0) >= 0.5).length,
+    pct_calib: pctCalib,
+    band_lo: round4(bandLoF),
+    band_hi: round4(bandHiF),
+    band_coverage: bandCoverage,
+    top_hit: [hitAt20(predV5), hitAt20(predCat), hitAt20(predTvl)],
   };
 
   return {
@@ -1464,6 +1537,10 @@ export function dataScript(radar: Radar): string {
     r.breakeven_farmers,
     r.ev_10k_usd,
     r.peer_tvl_pct,
+    r.ev_rate,
+    r.ev_lo_usd,
+    r.ev_hi_usd,
+    r.data_flags,
   ]);
   const live = radar.live_top.map((l) => [l.name, l.symbol, catIdx.get(l.category)!, l.tvl_usd, l.mcap_usd, l.ratio]);
   const liveCat: Record<string, unknown[]> = {};
@@ -1518,6 +1595,11 @@ export function dataScript(radar: Radar): string {
         e.odds_calib,
         e.bootstrap_runs,
         e.boot_top10_stable,
+        e.pct_calib,
+        e.band_lo,
+        e.band_hi,
+        e.band_coverage,
+        e.top_hit,
       ];
     })(),
   };

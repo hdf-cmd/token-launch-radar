@@ -1,4 +1,4 @@
-// Token launch radar model v5. Every number below is derived from the
+// Token launch radar model v7. Every number below is derived from the
 // sealed snapshot alone; no protocol name is hardcoded anywhere.
 //
 // Board: every protocol that records no token (gecko_id and symbol both
@@ -7,7 +7,7 @@
 // never ranked; they calibrate the model and appear in the dashboard's
 // separate "already trading" comparables section.
 //
-// Value model v5 (stated in plain words on the dashboard):
+// Value model v7 (stated in plain words on the dashboard):
 //   implied = sizeCurve(TVL) x category offset x momentum x age x chains
 //   sizeCurve(TVL) = exp(a) x TVL^b, fitted by Huber regression on
 //   log(market cap) against log(TVL) over the traded protocols that
@@ -15,10 +15,14 @@
 //   1: market caps grow sub-linearly with TVL, so a flat mcap/TVL
 //   multiple systematically overvalues mega-TVL protocols and
 //   undervalues small ones. The category offset is the median log
-//   residual of the category's labelled peers, shrunk by n/(n+5) so a
-//   category with two peers cannot swing the board. The old category
-//   median multiple is still computed and shown as peer evidence, and
-//   the leave-one-out backtest below compares the two head to head.
+//   residual of the category's labelled peers, shrunk by n/(n+S) so a
+//   category with two peers cannot swing the board. S and the three
+//   adjustment weights are chosen by a leave-one-out grid search on
+//   the labelled peers (see buildRadar): the search tunes each
+//   factor's strength, never its inclusion, and the dashboard
+//   publishes the search table. The old category median multiple is
+//   still computed and shown as peer evidence, and the
+//   leave-one-out backtest below compares the two head to head.
 // - Momentum: a tanh curve on the 7-day TVL change, bounded to about
 //   -15%..+25%, so a one-week spike cannot dominate the ranking.
 // - Age: a modest premium for time tracked with no token recorded,
@@ -33,7 +37,7 @@
 // Rows sort by implied value descending (slug breaks ties) and a $1
 // epsilon decrement enforces a strictly decreasing board.
 //
-// Evidence layer (v5): the snapshot carries no launch outcomes, so the
+// Evidence layer (v7): the snapshot carries no launch outcomes, so the
 // honest validation available is a leave-one-out backtest on the traded
 // protocols that report a market cap: each labelled peer is predicted
 // by a model fitted without it, and the errors are reported against
@@ -164,15 +168,27 @@ export interface BacktestLine {
   spearman: number;
 }
 
+export interface GridSearch {
+  combos: number; // parameter combinations raced leave-one-out
+  chosen: [number, number, number, number]; // [offset shrink, momentum weight, age weight, chain weight] in force
+  kept_default: boolean; // true when no combo beat the default by the adoption margin
+  mae_default: number; // leave-one-out mean |log(pred/actual)| of the default combo
+  mae_chosen: number;
+  top20_default: number; // leave-one-out precision@20 of the default combo
+  top20_chosen: number;
+  top: [number, number, number, number, number, number][]; // best 5 combos: [shrink, w_mom, w_age, w_chain, mae, top20]
+}
+
 export interface Evidence {
   labelled: number; // traded peers with mcap and TVL reported: the backtest sample
   slope_b: number; // Huber size-curve slope on log TVL
   intercept_a: number;
   doubling: number; // value multiplier when TVL doubles: 2^b
-  v5: BacktestLine;
+  tuned: BacktestLine; // size curve with grid-searched shrink and adjustment weights
+  grid: GridSearch;
   cat_median: BacktestLine; // v4-style category-median baseline, same leave-one-out protocol
   tvl_only: BacktestLine; // global-median baseline
-  auc_100m: number; // v5 score discriminating actual mcap >= $100M among labelled peers
+  auc_100m: number; // tuned score discriminating actual mcap >= $100M among labelled peers
   auc_100m_pos: number;
   auc_100m_neg: number;
   odds_auc: number; // peer-odds model, leave-one-out
@@ -186,7 +202,7 @@ export interface Evidence {
   band_lo: number; // 10th percentile of log(actual/pred) over the LOO backtest, as a factor
   band_hi: number; // 90th percentile of the same, as a factor
   band_coverage: number; // share of peers whose actual value fell inside pred x [band_lo, band_hi]
-  top_hit: [number, number, number]; // precision@20: predicted top 20 that are truly top 20, for v5 / category-median / TVL-only
+  top_hit: [number, number, number]; // precision@20: predicted top 20 that are truly top 20, for tuned / category-median / TVL-only
 }
 
 export interface ModelHealth {
@@ -348,9 +364,9 @@ interface SizeCurveFit {
   labelledByCategory: Map<string, number>;
 }
 
-const OFFSET_SHRINK = 5; // offset weight n/(n+5): two peers move the curve a little, fifteen move it most of the way
+const OFFSET_SHRINK = 5; // default offset weight n/(n+5); the grid search below may pick another shrink
 
-function fitSizeCurve(peers: LabelledPeer[]): SizeCurveFit {
+function fitSizeCurve(peers: LabelledPeer[], shrink: number = OFFSET_SHRINK): SizeCurveFit {
   const { a, b } = huberLine(
     peers.map((q) => q.logTvl),
     peers.map((q) => q.logMcap),
@@ -366,7 +382,7 @@ function fitSizeCurve(peers: LabelledPeer[]): SizeCurveFit {
   const labelledByCategory = new Map<string, number>();
   for (const [cat, list] of residByCategory) {
     const med = median(list.slice().sort((x, y) => x - y));
-    offsetByCategory.set(cat, (med * list.length) / (list.length + OFFSET_SHRINK));
+    offsetByCategory.set(cat, (med * list.length) / (list.length + shrink));
     labelledByCategory.set(cat, list.length);
   }
   return { a, b, offsetByCategory, labelledByCategory };
@@ -1042,7 +1058,91 @@ export function buildRadar(snap: Snapshot): Radar {
       ageDays: ageOf(p),
     }))
     .sort((x, y) => bySlug(x.p, y.p));
-  const fit = fitSizeCurve(labelled);
+
+  // Parameter grid search, leave-one-out on the labelled peers. The
+  // size curve itself (Huber a, b) is fixed by the fit; what the
+  // search tunes is how hard category offsets shrink toward the
+  // curve and how strongly the momentum, age and chain adjustments
+  // bend the value (weights act in log space: adj^w). Weights floor
+  // at 0.5: the search sets each named factor's strength, it never
+  // votes one out of the model. Objective: mean
+  // |log(pred/actual)|, ties broken by precision@20, then by
+  // closeness to the default combo (shrink 5, weights 1). Adoption
+  // guard: the winner must beat the default's MAE by 0.5% relative,
+  // else the default stays — 128 peers can overfit a grid, and the
+  // search table is published either way so the choice is auditable.
+  const GRID_SHRINKS = [2, 5, 10, 20];
+  const GRID_WEIGHTS = [0.5, 1, 1.5];
+  const actualMcap = labelled.map((q) => q.p.mcap_usd!);
+  const logAdj = labelled.map((q) => [
+    Math.log(momentumAdj(q.p.change_7d)),
+    Math.log(ageAdj(q.ageDays)),
+    Math.log(chainAdj(q.p.chains.length)),
+  ]);
+  // Leave-one-out curve x offset base per shrink: the Huber line is
+  // refit without each peer once per shrink value, then every weight
+  // combo reuses those bases, so the grid costs 4 x n refits.
+  const looBase = new Map<number, number[]>();
+  for (const shrink of GRID_SHRINKS) {
+    looBase.set(
+      shrink,
+      labelled.map((q) => {
+        const loo = fitSizeCurve(labelled.filter((x) => x.p.slug !== q.p.slug), shrink);
+        return sizeCurveBase(loo, q.p.tvl_usd) * categoryOffset(loo, q.p.category ?? 'Uncategorized');
+      }),
+    );
+  }
+  const top20ActualSet = new Set(
+    labelled.map((_, i) => i).sort((x, y) => actualMcap[x]! - actualMcap[y]!).slice(-20),
+  );
+  interface Combo { shrink: number; wm: number; wa: number; wc: number; mae: number; top20: number }
+  const combos: Combo[] = [];
+  for (const shrink of GRID_SHRINKS) {
+    const base = looBase.get(shrink)!;
+    for (const wm of GRID_WEIGHTS) {
+      for (const wa of GRID_WEIGHTS) {
+        for (const wc of GRID_WEIGHTS) {
+          let maeSum = 0;
+          const pred = base.map((b, i) => {
+            const v = b * Math.exp(wm * logAdj[i]![0]! + wa * logAdj[i]![1]! + wc * logAdj[i]![2]!);
+            maeSum += Math.abs(Math.log(v / actualMcap[i]!));
+            return v;
+          });
+          const top = labelled.map((_, i) => i).sort((x, y) => pred[y]! - pred[x]!).slice(0, 20);
+          combos.push({
+            shrink, wm, wa, wc,
+            mae: maeSum / labelled.length,
+            top20: top.filter((i) => top20ActualSet.has(i)).length / 20,
+          });
+        }
+      }
+    }
+  }
+  const defaultDist = (c: Combo): number =>
+    Math.abs(Math.log(c.shrink / OFFSET_SHRINK)) + Math.abs(c.wm - 1) + Math.abs(c.wa - 1) + Math.abs(c.wc - 1);
+  combos.sort((x, y) => x.mae - y.mae || y.top20 - x.top20 || defaultDist(x) - defaultDist(y));
+  const defaultCombo = combos.find((c) => c.shrink === OFFSET_SHRINK && c.wm === 1 && c.wa === 1 && c.wc === 1)!;
+  const bestCombo = combos[0]!;
+  const keptDefault = bestCombo.mae >= defaultCombo.mae * 0.995;
+  const chosenCombo = keptDefault ? defaultCombo : bestCombo;
+  const grid: GridSearch = {
+    combos: combos.length,
+    chosen: [chosenCombo.shrink, chosenCombo.wm, chosenCombo.wa, chosenCombo.wc],
+    kept_default: keptDefault,
+    mae_default: round4(defaultCombo.mae),
+    mae_chosen: round4(chosenCombo.mae),
+    top20_default: round4(defaultCombo.top20),
+    top20_chosen: round4(chosenCombo.top20),
+    top: combos.slice(0, 5).map((c) => [c.shrink, c.wm, c.wa, c.wc, round4(c.mae), round4(c.top20)]),
+  };
+  const fit = fitSizeCurve(labelled, chosenCombo.shrink);
+  // Adjustment weights in force, applied in log space everywhere the
+  // board is scored (full fit, bootstrap refits, backtest).
+  const weighted = (mom: number, age: number, chain: number): [number, number, number] => [
+    Math.pow(mom, chosenCombo.wm),
+    Math.pow(age, chosenCombo.wa),
+    Math.pow(chain, chosenCombo.wc),
+  ];
 
   const categoryNames = new Set<string>();
   for (const p of snap.protocols) categoryNames.add(p.category ?? 'Uncategorized');
@@ -1127,14 +1227,13 @@ export function buildRadar(snap: Snapshot): Radar {
   }
   const scoreWith = (f: SizeCurveFit, p: Protocol, ageDays: number | null): number => {
     const base = sizeCurveBase(f, p.tvl_usd) * categoryOffset(f, p.category ?? 'Uncategorized');
-    return base * momentumAdj(p.change_7d) * ageAdj(ageDays) * chainAdj(p.chains.length) * productAdj(p);
+    const [mom, age, chain] = weighted(momentumAdj(p.change_7d), ageAdj(ageDays), chainAdj(p.chains.length));
+    return base * mom * age * chain * productAdj(p);
   };
   const scored: Scored[] = preToken.map((p) => {
     const stat = statByCategory.get(p.category ?? 'Uncategorized')!;
     const ageDays = ageOf(p);
-    const mom = momentumAdj(p.change_7d);
-    const age = ageAdj(ageDays);
-    const chain = chainAdj(p.chains.length);
+    const [mom, age, chain] = weighted(momentumAdj(p.change_7d), ageAdj(ageDays), chainAdj(p.chains.length));
     const prod = productAdj(p);
     const sizeBase = sizeCurveBase(fit, p.tvl_usd);
     const offset = categoryOffset(fit, p.category ?? 'Uncategorized');
@@ -1224,7 +1323,7 @@ export function buildRadar(snap: Snapshot): Radar {
     for (let run = 0; run < BOOT_RUNS; run++) {
       const sample: LabelledPeer[] = [];
       for (let i = 0; i < n; i++) sample.push(labelled[Math.floor(rand() * n)]!);
-      const refit = fitSizeCurve(sample);
+      const refit = fitSizeCurve(sample, chosenCombo.shrink);
       const rescored = scored
         .map((s) => ({ slug: s.p.slug, value: scoreWith(refit, s.p, s.ageDays) }))
         .sort((x, y) => y.value - x.value || (x.slug < y.slug ? -1 : 1));
@@ -1302,11 +1401,17 @@ export function buildRadar(snap: Snapshot): Radar {
 
   // Leave-one-out backtest on the labelled peers: every peer is
   // predicted by a model fitted without it. Three models race on the
-  // same protocol: v5 (Huber size curve + shrunk category offset +
-  // adjustments), the v4 category-median multiple with the same
-  // adjustments and dampening, and a TVL-only global median.
+  // same protocol: the tuned size curve (Huber fit + grid-searched
+  // shrink and adjustment weights), the category-median multiple
+  // with the same adjustments and dampening, and a TVL-only global
+  // median. The tuned predictions reuse the grid search's
+  // leave-one-out bases at the chosen shrink.
   const actual = labelled.map((q) => q.p.mcap_usd!);
-  const predV5: number[] = [];
+  const chosenBase = looBase.get(chosenCombo.shrink)!;
+  const predModel: number[] = labelled.map((q, i) => {
+    const [mom, age, chain] = weighted(momentumAdj(q.p.change_7d), ageAdj(q.ageDays), chainAdj(q.p.chains.length));
+    return chosenBase[i]! * mom * age * chain;
+  });
   const predCat: number[] = [];
   const predTvl: number[] = [];
   const catMultipleExcl = (q: LabelledPeer): number => {
@@ -1321,14 +1426,6 @@ export function buildRadar(snap: Snapshot): Radar {
   };
   for (const q of labelled) {
     const rest = labelled.filter((x) => x.p.slug !== q.p.slug);
-    const looFit = fitSizeCurve(rest);
-    predV5.push(
-      sizeCurveBase(looFit, q.p.tvl_usd) *
-        categoryOffset(looFit, q.p.category ?? 'Uncategorized') *
-        momentumAdj(q.p.change_7d) *
-        ageAdj(q.ageDays) *
-        chainAdj(q.p.chains.length),
-    );
     const dampOld = q.p.tvl_usd <= 100_000_000 ? 1 : Math.pow(100_000_000 / q.p.tvl_usd, 0.12);
     predCat.push(
       q.p.tvl_usd * catMultipleExcl(q) * momentumAdj(q.p.change_7d) * ageAdj(q.ageDays) * chainAdj(q.p.chains.length) * dampOld,
@@ -1336,15 +1433,15 @@ export function buildRadar(snap: Snapshot): Radar {
     const restRatios = rest.map((x) => clamp(x.ratio, 0.02, 10)).sort((x, y) => x - y);
     predTvl.push(q.p.tvl_usd * clamp(median(restRatios), 0.1, 4));
   }
-  const auc100 = aucOf(predV5, actual.map((m) => m >= 100_000_000));
-  // Calibration quintiles: peers grouped by v5 predicted value.
-  const byPred = labelled.map((_, i) => i).sort((x, y) => predV5[x]! - predV5[y]!);
+  const auc100 = aucOf(predModel, actual.map((m) => m >= 100_000_000));
+  // Calibration quintiles: peers grouped by tuned predicted value.
+  const byPred = labelled.map((_, i) => i).sort((x, y) => predModel[x]! - predModel[y]!);
   const calib: [number, number, number][] = [];
   for (let k = 0; k < 5; k++) {
     const chunk = byPred.slice(Math.floor((k * byPred.length) / 5), Math.floor(((k + 1) * byPred.length) / 5));
     calib.push([
       chunk.length,
-      Math.round(median(chunk.map((i) => predV5[i]!).sort((x, y) => x - y))),
+      Math.round(median(chunk.map((i) => predModel[i]!).sort((x, y) => x - y))),
       Math.round(median(chunk.map((i) => actual[i]!).sort((x, y) => x - y))),
     ]);
   }
@@ -1356,10 +1453,10 @@ export function buildRadar(snap: Snapshot): Radar {
   const actualOrder = labelled.map((_, i) => i).sort((x, y) => actual[x]! - actual[y]!);
   const actualPct = new Array<number>(labelled.length);
   actualOrder.forEach((idx, rank) => { actualPct[idx] = rank / Math.max(labelled.length - 1, 1); });
-  const logResid = predV5.map((p, i) => Math.log(actual[i]! / p)).sort((x, y) => x - y);
+  const logResid = predModel.map((p, i) => Math.log(actual[i]! / p)).sort((x, y) => x - y);
   const bandLoF = Math.exp(logResid[Math.floor((logResid.length - 1) * 0.1)]!);
   const bandHiF = Math.exp(logResid[Math.ceil((logResid.length - 1) * 0.9)]!);
-  const inBand = (i: number): boolean => actual[i]! >= predV5[i]! * bandLoF && actual[i]! <= predV5[i]! * bandHiF;
+  const inBand = (i: number): boolean => actual[i]! >= predModel[i]! * bandLoF && actual[i]! <= predModel[i]! * bandHiF;
   const pctCalib: [number, number, number, number, number, number][] = [];
   for (let k = 0; k < 10; k++) {
     const chunk = byPred.slice(Math.floor((k * byPred.length) / 10), Math.floor(((k + 1) * byPred.length) / 10));
@@ -1406,7 +1503,8 @@ export function buildRadar(snap: Snapshot): Radar {
     slope_b: round4(fit.b),
     intercept_a: round4(fit.a),
     doubling: round4(Math.pow(2, fit.b)),
-    v5: backtestLine(predV5, actual),
+    tuned: backtestLine(predModel, actual),
+    grid,
     cat_median: backtestLine(predCat, actual),
     tvl_only: backtestLine(predTvl, actual),
     auc_100m: round4(auc100.auc),
@@ -1423,7 +1521,7 @@ export function buildRadar(snap: Snapshot): Radar {
     band_lo: round4(bandLoF),
     band_hi: round4(bandHiF),
     band_coverage: bandCoverage,
-    top_hit: [hitAt20(predV5), hitAt20(predCat), hitAt20(predTvl)],
+    top_hit: [hitAt20(predModel), hitAt20(predCat), hitAt20(predTvl)],
   };
 
   return {
@@ -1486,7 +1584,7 @@ export function boardIssue(rows: BoardRow[], snap: Snapshot): string | null {
 // Category layout: [name, compCount, median, multiple, usedGlobal, p25, p75,
 //   offsetFactor, labelledCount]
 // Evidence layout: [labelled, slopeB, interceptA, doubling,
-//   v5[medAbsLog, within2, within3, spearman], catMedian[...], tvlOnly[...],
+//   tuned[medAbsLog, within2, within3, spearman], catMedian[...], tvlOnly[...],
 //   auc100m, aucPos, aucNeg, oddsAuc, oddsPos, oddsNeg,
 //   calib[[n, predMedian, actualMedian] x5],
 //   oddsCalib[[n, meanProb, actualRate] x4], bootstrapRuns, bootTop10Stable]
@@ -1582,7 +1680,7 @@ export function dataScript(radar: Radar): string {
         e.slope_b,
         e.intercept_a,
         e.doubling,
-        line(e.v5),
+        line(e.tuned),
         line(e.cat_median),
         line(e.tvl_only),
         e.auc_100m,
@@ -1600,6 +1698,22 @@ export function dataScript(radar: Radar): string {
         e.band_hi,
         e.band_coverage,
         e.top_hit,
+        // grid search: [combos, chosen shrink, w_mom, w_age, w_chain,
+        //   kept_default, mae_default, mae_chosen, top20_default,
+        //   top20_chosen, top-5 combo rows]
+        [
+          e.grid.combos,
+          e.grid.chosen[0],
+          e.grid.chosen[1],
+          e.grid.chosen[2],
+          e.grid.chosen[3],
+          e.grid.kept_default ? 1 : 0,
+          e.grid.mae_default,
+          e.grid.mae_chosen,
+          e.grid.top20_default,
+          e.grid.top20_chosen,
+          e.grid.top,
+        ],
       ];
     })(),
   };

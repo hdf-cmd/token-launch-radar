@@ -2,14 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
+<title>Token Launch Radar</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <header class="top">
   <div class="brand">
-    <div class="mark" aria-hidden="true"><span class="ring r1"></span><span class="ring r2"></span><span class="sweep"></span><span class="blip"></span></div>
+    <div class="mark"><span class="ring r1"></span><span class="ring r2"></span><span class="sweep"></span><span class="blip"></span></div>
     <div>
       <h1>Token Launch Radar</h1>
       <p class="sub">Pre-token protocols ranked by implied value, each with a costed farm plan.</p>
@@ -18,15 +17,15 @@
   <div class="meta" id="meta"></div>
 </header>
 
-<section class="stats" id="stats" aria-label="Snapshot coverage"></section>
+<section class="stats" id="stats"></section>
 
-<section class="model-strip" id="model-strip" aria-label="Value model at a glance"></section>
+<section class="model-strip" id="model-strip"></section>
 
-<section class="panel evidence-cover" id="evidence-cover" aria-label="Backtest evidence"></section>
+<section class="panel evidence-cover" id="evidence-cover"></section>
 
 <main id="view"></main>
 
-<section class="panel health" id="health" aria-label="Backtest evidence in full"></section>
+<section class="panel health" id="health"></section>
 
 <section class="panel method" id="method">
   <h2>How the value is derived</h2>
@@ -34,15 +33,15 @@
   <div class="method-grid">
     <div>
       <h3>Huber size curve</h3>
-      <p>Fit log(market cap) against log(TVL) over traded peers with Huber regression, which downweights extreme market caps. The slope is well under 1: doubling TVL multiplies value by less than 2, so a flat multiple would overvalue mega-TVL protocols and undervalue small ones. The backtest above races this curve against the flat multiple, leave-one-out.</p>
+      <p>Fit log(market cap) against log(TVL) over traded peers with Huber regression, which downweights extreme caps. The slope is well under 1: doubling TVL multiplies value by less than 2, so a flat multiple overvalues mega-TVL protocols and undervalues small ones. The backtest above races the two, leave-one-out.</p>
     </div>
     <div>
       <h3>Category offset &amp; adjustments</h3>
-      <p>Each category shifts the curve by its traded peers' median log residual, shrunk n/(n+5). Momentum follows the 7-day TVL change on a tanh curve (&minus;15%..+25%); age adds up to +12% for time tracked with no token recorded; chains add 1.5% each. No protocol name is hardcoded.</p>
+      <p>Each category shifts the curve by its traded peers' median log residual, shrunk toward 1x by peer count. Momentum follows the 7-day TVL change (tanh curve); age rewards time tracked with no token recorded; chains add breadth. Shrink and weights come from the grid search above. No name is hardcoded.</p>
     </div>
     <div>
       <h3>Who is ranked, and the odds</h3>
-      <p>The board ranks all 342 protocols recording no token, including the full 40-protocol watchlist. Traded protocols fit the curve and appear as comparables, never ranked. Wrapped/staked/bridged products of traded tokens are discounted &times;0.08 and tagged. Peer odds (logistic model) estimate landing above the category median ratio — big protocols lead on value yet trail on odds. &ldquo;Records no token&rdquo; is the snapshot's record, not proof none exists.</p>
+      <p>The board ranks all 342 protocols recording no token, including the full 40-protocol watchlist. Traded protocols fit the curve and appear as comparables, never ranked. Wrapped/staked/bridged products of traded tokens are discounted &times;0.08 and tagged. Peer odds estimate landing above the category median ratio — big protocols lead on value yet trail on odds. &ldquo;Records no token&rdquo; is the snapshot's record, not proof none exists.</p>
     </div>
   </div>
   <div id="method-extra"></div>
@@ -52,7 +51,7 @@
 <section class="panel live" id="live"></section>
 
 <footer class="foot">
-  <p>Data: DefiLlama snapshot frozen at the as-of date above; every figure is computed from it alone. Farm plans are research checklists, not financial advice: capital sized to the TVL band, pacing bent by the protocol's own 7-day move and age, every step costed in dollars and time, ending with numeric exit triggers and an expected-value check. Click a protocol for its breakdown; tick two compare boxes for side-by-side; export the filter as CSV. Keys: / search, Esc board.</p>
+  <p>Data: DefiLlama snapshot frozen at the as-of date above; every figure is computed from it alone. Farm plans are research checklists, not financial advice: capital sized to the TVL band, every step costed, ending with numeric exit triggers and an EV check. Click a protocol for its breakdown; tick two boxes to compare; export as CSV. Keys: / search, Esc board.</p>
 </footer>
 
 <script src="zdata.js"></script>

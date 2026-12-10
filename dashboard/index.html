@@ -12,7 +12,7 @@
     <div class="mark" aria-hidden="true"><span class="ring r1"></span><span class="ring r2"></span><span class="sweep"></span><span class="blip"></span></div>
     <div>
       <h1>Token Launch Radar</h1>
-      <p class="sub">Every protocol that records no token, ranked by the value a token would carry at its current record — with a costed farm plan for each.</p>
+      <p class="sub">Every protocol that records no token, ranked by implied token value — with a costed farm plan for each.</p>
     </div>
   </div>
   <div class="meta" id="meta"></div>
@@ -22,25 +22,27 @@
 
 <section class="model-strip" id="model-strip" aria-label="Value model at a glance"></section>
 
+<section class="panel evidence-cover" id="evidence-cover" aria-label="Backtest evidence"></section>
+
 <main id="view"></main>
 
-<section class="panel health" id="health" aria-label="Model health check"></section>
+<section class="panel health" id="health" aria-label="Backtest evidence in full"></section>
 
 <section class="panel method" id="method">
   <h2>How the value is derived</h2>
-  <p class="formula">implied value = TVL &times; category multiple &times; momentum &times; age &times; chain breadth &times; TVL dampening</p>
+  <p class="formula">implied value = size curve(TVL) &times; category offset &times; momentum &times; age &times; chain breadth</p>
   <div class="method-grid">
     <div>
-      <h3>Category multiple</h3>
-      <p>For each category, take every protocol whose token already trades and divide its market cap by its TVL. Each ratio is winsorized to [0.02x, 10x] so one thin-TVL outlier cannot dominate, and the category multiple is the median of those ratios, clamped to [0.1x, 4x]. A category with fewer than 3 traded comparables uses the global median instead. The table below also shows the middle half of each category's ratios, so a tight multiple and a scattered one read differently. No protocol name is hardcoded: the multiple comes only from snapshot figures.</p>
+      <h3>Huber size curve</h3>
+      <p>Take every traded protocol that reports both a market cap and TVL and fit log(market cap) against log(TVL) with Huber regression, which downweights extreme market caps instead of letting them bend the line. The fitted slope is well under 1: doubling TVL multiplies value by less than 2, so a flat market-cap/TVL multiple would overvalue mega-TVL protocols and undervalue small ones. The backtest above races this curve against the flat multiple on the same leave-one-out protocol.</p>
     </div>
     <div>
-      <h3>Adjustments</h3>
-      <p>Momentum follows the 7-day TVL change on a tanh curve bounded to about &minus;15%..+25%, so one hot week cannot hijack the ranking. Age adds a modest premium for time tracked with no token recorded, capped at +12%. Chain breadth adds 1.5% per extra chain, capped at +7.5%. Above $100M of TVL a dampening factor of (100M/TVL)<sup>0.12</sup> keeps mega-TVL protocols ahead without letting them explode away from the field.</p>
+      <h3>Category offset &amp; adjustments</h3>
+      <p>Each category shifts the curve by the median log residual of its traded peers, shrunk by n/(n+5) so two peers move it a little and fifteen move it most of the way. Momentum follows the 7-day TVL change on a tanh curve bounded to about &minus;15%..+25%. Age adds a premium for time tracked with no token recorded, capped at +12%. Chain breadth adds 1.5% per extra chain, capped at +7.5%. No protocol name is hardcoded: every parameter comes from snapshot figures.</p>
     </div>
     <div>
-      <h3>Who is ranked</h3>
-      <p>The board ranks every protocol that records no token in the snapshot — all 342, including the full 40-protocol watchlist. Protocols whose token already trades are never ranked; they calibrate the multiples and are listed separately below as comparables. Wrapped, staked, bridged or exchange products of a traded token stay on the board for completeness but are discounted &times;0.08 and tagged, because their underlying token already exists. &ldquo;Records no token&rdquo; describes the snapshot's data record, not proof that no token exists, and an implied value is this radar's model claim, not a prediction that a token will launch.</p>
+      <h3>Who is ranked, and the odds</h3>
+      <p>The board ranks every protocol that records no token — all 342, including the full 40-protocol watchlist. Traded protocols are never ranked; they fit the curve and are listed below as comparables. Wrapped, staked, bridged or exchange products of a traded token are discounted &times;0.08 and tagged. Each row also carries peer odds: a logistic model's chance that the protocol's market-cap/TVL would land above its category median. Big protocols lead on value yet often trail on odds, because large peers rarely carry a high ratio — the two numbers answer different questions. &ldquo;Records no token&rdquo; describes the snapshot's record, not proof that no token exists.</p>
     </div>
   </div>
   <div id="cat-table"></div>

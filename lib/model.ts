@@ -1,4 +1,4 @@
-// Token launch radar model v4. Every number below is derived from the
+// Token launch radar model v5. Every number below is derived from the
 // sealed snapshot alone; no protocol name is hardcoded anywhere.
 //
 // Board: every protocol that records no token (gecko_id and symbol both
@@ -7,22 +7,23 @@
 // never ranked; they calibrate the model and appear in the dashboard's
 // separate "already trading" comparables section.
 //
-// Value model (stated in plain words on the dashboard):
-//   implied = TVL x category multiple x momentum x age x chain x dampening
-// - Category multiple: the median market-cap/TVL ratio of already-trading
-//   protocols in the same category, each ratio winsorized to [0.02, 10]
-//   before the median and the result clamped to [0.1, 4]. A category with
-//   fewer than 3 traded comparables falls back to the global median. The
-//   interquartile range of the winsorized ratios is carried through so the
-//   dashboard can show how tight or scattered each multiple is.
+// Value model v5 (stated in plain words on the dashboard):
+//   implied = sizeCurve(TVL) x category offset x momentum x age x chains
+//   sizeCurve(TVL) = exp(a) x TVL^b, fitted by Huber regression on
+//   log(market cap) against log(TVL) over the traded protocols that
+//   report both (the labelled peers). The fitted slope b is well under
+//   1: market caps grow sub-linearly with TVL, so a flat mcap/TVL
+//   multiple systematically overvalues mega-TVL protocols and
+//   undervalues small ones. The category offset is the median log
+//   residual of the category's labelled peers, shrunk by n/(n+5) so a
+//   category with two peers cannot swing the board. The old category
+//   median multiple is still computed and shown as peer evidence, and
+//   the leave-one-out backtest below compares the two head to head.
 // - Momentum: a tanh curve on the 7-day TVL change, bounded to about
 //   -15%..+25%, so a one-week spike cannot dominate the ranking.
 // - Age: a modest premium for time tracked with no token recorded,
 //   1 + 0.12 x (1 - exp(-years/1.5)), capped at +12%.
 // - Chain breadth: +1.5% per extra chain, capped at +7.5%.
-// - TVL dampening: above $100M the effective TVL is scaled by
-//   (100M/TVL)^0.12, so mega-TVL protocols keep their lead without
-//   exploding away from the field.
 // - Product discount: a wrapped, staked, bridged or exchange product of a
 //   token that already trades (the watchlist's exclusion rule) is ranked
 //   for completeness but discounted x0.08, because its underlying token
@@ -31,6 +32,17 @@
 //   pre-token protocols from products of traded tokens.
 // Rows sort by implied value descending (slug breaks ties) and a $1
 // epsilon decrement enforces a strictly decreasing board.
+//
+// Evidence layer (v5): the snapshot carries no launch outcomes, so the
+// honest validation available is a leave-one-out backtest on the traded
+// protocols that report a market cap: each labelled peer is predicted
+// by a model fitted without it, and the errors are reported against
+// two baselines (the v4 category-median model and a TVL-only global
+// median). The same labelled peers fit a peer-odds logistic model
+// (chance a protocol's mcap/TVL lands above its category median) and
+// drive a seeded bootstrap that puts a rank range on the board's head.
+// Pro-rata farm economics are scenario arithmetic on the implied
+// value, labelled as scenarios wherever they appear.
 //
 // Farm plans (v4): every step carries concrete dollars and minutes. The
 // capital tier comes from the protocol's own TVL band; amounts inside the
@@ -46,13 +58,11 @@
 // and what the exit costs) and names its main risk. No step is a slogan:
 // each names what to do, what it costs, and how long it takes.
 //
-// Model health (v4): buildRadar also computes a health block from the
-// same snapshot figures — the implied-value distribution of the board
-// against the market-cap distribution of already-trading protocols, and
-// a sensitivity re-ranking with every category multiple moved to the
-// p25 and p75 ends of its traded peers' middle half — so the dashboard
-// can show how much of the ranking survives a wrong multiple. Nothing
-// in the health block is typed in by hand.
+// Model health: buildRadar also computes a health block from the same
+// snapshot figures — the implied-value distribution of the board
+// against the market-cap distribution of already-trading protocols —
+// plus the evidence block described above. Nothing in either block is
+// typed in by hand.
 
 export interface Protocol {
   slug: string;
@@ -88,19 +98,28 @@ export interface BoardRow {
   age_days: number | null;
   listed_at: string | null;
   watchlist: boolean;
-  multiple: number;
+  multiple: number; // effective multiple: sizeCurve(TVL) x category offset, per $1 of TVL
   category_median: number | null;
   comp_count: number;
   momentum_adj: number;
   age_adj: number;
   chain_adj: number;
-  tvl_dampening: number;
+  tvl_dampening: number; // size-curve factor relative to a flat multiple: TVL^(b-1), normalized at $100M
   product_adj: number;
   traded_product: boolean;
   plan_weeks: number;
   plan_budget_usd: number;
   plan_weekly_minutes: number;
   plan_risk: string;
+  size_curve_usd: number; // exp(a) x TVL^b, before category offset and adjustments
+  cat_offset: number; // exp(shrunk median log residual) for the category
+  peer_odds: number; // modelled chance (0..1) of landing above the category median mcap/TVL
+  rank_p10: number | null; // bootstrap rank range, top 40 rows only
+  rank_p90: number | null;
+  top10_freq: number | null; // share of bootstrap refits placing the row in the top 10
+  breakeven_farmers: number; // farmers sharing a 5%-of-value pool pro-rata at which EV = plan budget
+  ev_10k_usd: number; // pro-rata EV of a 5% pool split among 10,000 equal farmers
+  peer_tvl_pct: number; // percentile of this TVL among the category's labelled peers (global peers if none)
 }
 
 export interface CategoryStat {
@@ -111,6 +130,8 @@ export interface CategoryStat {
   used_global: boolean;
   p25: number | null;
   p75: number | null;
+  offset_factor: number; // exp(shrunk median log residual) from the size-curve fit
+  labelled_count: number; // traded peers with a reported market cap in this category
 }
 
 export interface LiveRow {
@@ -132,10 +153,31 @@ export interface Distribution {
   max: number;
 }
 
-export interface Sensitivity {
-  top10_overlap: number; // of the base top 10 still in the scenario top 10
-  rank1_name: string;
-  max_shift: number; // largest rank move among the base top 10
+export interface BacktestLine {
+  med_abs_log: number; // median |log(pred/actual)| over the labelled peers
+  within2_pct: number; // share predicted within a factor of 2
+  within3_pct: number;
+  spearman: number;
+}
+
+export interface Evidence {
+  labelled: number; // traded peers with mcap and TVL reported: the backtest sample
+  slope_b: number; // Huber size-curve slope on log TVL
+  intercept_a: number;
+  doubling: number; // value multiplier when TVL doubles: 2^b
+  v5: BacktestLine;
+  cat_median: BacktestLine; // v4-style category-median baseline, same leave-one-out protocol
+  tvl_only: BacktestLine; // global-median baseline
+  auc_100m: number; // v5 score discriminating actual mcap >= $100M among labelled peers
+  auc_100m_pos: number;
+  auc_100m_neg: number;
+  odds_auc: number; // peer-odds model, leave-one-out
+  odds_pos: number;
+  odds_neg: number;
+  calib: [number, number, number][]; // quintiles by predicted value: [n, predicted median $, actual median $]
+  odds_calib: [number, number, number][]; // quartiles by odds: [n, mean predicted prob, actual rate]
+  bootstrap_runs: number;
+  boot_top10_stable: number; // base top-10 rows in the top 10 in at least half the refits
 }
 
 export interface ModelHealth {
@@ -144,8 +186,6 @@ export interface ModelHealth {
   bands: [number, number, number, number]; // board rows by implied value: <$10M, $10-100M, $100M-1B, >=$1B
   above_traded_p75: number; // board rows valued above the traded market-cap p75
   within_traded_iqr: number; // board rows valued inside the traded market-cap middle half
-  sens_down: Sensitivity; // every multiple at its category p25
-  sens_up: Sensitivity; // every multiple at its category p75
 }
 
 export interface Radar {
@@ -162,6 +202,7 @@ export interface Radar {
   live_top: LiveRow[];
   live_by_category: Record<string, LiveRow[]>;
   health: ModelHealth;
+  evidence: Evidence;
 }
 
 export function parseSnapshot(text: string): Snapshot {
@@ -221,9 +262,205 @@ function chainAdj(chainCount: number): number {
   return 1 + Math.min(Math.max(chainCount - 1, 0), 5) * 0.015;
 }
 
-function tvlDampening(tvl: number): number {
-  if (tvl <= 100_000_000) return 1;
-  return Math.pow(100_000_000 / tvl, 0.12);
+// ------------------------------------------------- size curve (Huber fit)
+
+// A labelled peer: a traded protocol reporting both a market cap and
+// TVL. These are the only snapshot rows with a value outcome, so they
+// fit the size curve, fit the peer-odds model, and form the
+// leave-one-out backtest sample.
+interface LabelledPeer {
+  p: Protocol;
+  logTvl: number;
+  logMcap: number;
+  ratio: number;
+  ageDays: number | null;
+}
+
+function olsLine(xs: number[], ys: number[]): { a: number; b: number } {
+  const n = xs.length;
+  let mx = 0;
+  let my = 0;
+  for (let i = 0; i < n; i++) {
+    mx += xs[i]!;
+    my += ys[i]!;
+  }
+  mx /= n;
+  my /= n;
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < n; i++) {
+    num += (xs[i]! - mx) * (ys[i]! - my);
+    den += (xs[i]! - mx) * (xs[i]! - mx);
+  }
+  const b = den === 0 ? 0 : num / den;
+  return { a: my - b * mx, b };
+}
+
+// Huber regression by iteratively reweighted least squares: residuals
+// past 1.345 robust sigmas (MAD scale) are downweighted, so a handful
+// of extreme market caps cannot bend the size curve. Fixed iteration
+// count and no randomness: the fit is byte-for-byte reproducible.
+function huberLine(xs: number[], ys: number[]): { a: number; b: number } {
+  let { a, b } = olsLine(xs, ys);
+  const n = xs.length;
+  for (let iter = 0; iter < 30; iter++) {
+    const res = ys.map((y, i) => y - (a + b * xs[i]!));
+    const med = median(res.slice().sort((x, y) => x - y));
+    const mad = median(res.map((r) => Math.abs(r - med)).sort((x, y) => x - y));
+    const scale = 1.4826 * mad || 1;
+    const cut = 1.345 * scale;
+    let sw = 0;
+    let mx = 0;
+    let my = 0;
+    const w = res.map((r) => (Math.abs(r) <= cut ? 1 : cut / Math.abs(r)));
+    for (let i = 0; i < n; i++) {
+      sw += w[i]!;
+      mx += w[i]! * xs[i]!;
+      my += w[i]! * ys[i]!;
+    }
+    mx /= sw;
+    my /= sw;
+    let num = 0;
+    let den = 0;
+    for (let i = 0; i < n; i++) {
+      num += w[i]! * (xs[i]! - mx) * (ys[i]! - my);
+      den += w[i]! * (xs[i]! - mx) * (xs[i]! - mx);
+    }
+    b = den === 0 ? b : num / den;
+    a = my - b * mx;
+  }
+  return { a, b };
+}
+
+interface SizeCurveFit {
+  a: number;
+  b: number;
+  offsetByCategory: Map<string, number>; // shrunk median log residual per category
+  labelledByCategory: Map<string, number>;
+}
+
+const OFFSET_SHRINK = 5; // offset weight n/(n+5): two peers move the curve a little, fifteen move it most of the way
+
+function fitSizeCurve(peers: LabelledPeer[]): SizeCurveFit {
+  const { a, b } = huberLine(
+    peers.map((q) => q.logTvl),
+    peers.map((q) => q.logMcap),
+  );
+  const residByCategory = new Map<string, number[]>();
+  for (const q of peers) {
+    const cat = q.p.category ?? 'Uncategorized';
+    const list = residByCategory.get(cat) ?? [];
+    list.push(q.logMcap - (a + b * q.logTvl));
+    residByCategory.set(cat, list);
+  }
+  const offsetByCategory = new Map<string, number>();
+  const labelledByCategory = new Map<string, number>();
+  for (const [cat, list] of residByCategory) {
+    const med = median(list.slice().sort((x, y) => x - y));
+    offsetByCategory.set(cat, (med * list.length) / (list.length + OFFSET_SHRINK));
+    labelledByCategory.set(cat, list.length);
+  }
+  return { a, b, offsetByCategory, labelledByCategory };
+}
+
+function sizeCurveBase(fit: SizeCurveFit, tvl: number): number {
+  return Math.exp(fit.a + fit.b * Math.log(Math.max(tvl, 1)));
+}
+
+function categoryOffset(fit: SizeCurveFit, category: string): number {
+  return Math.exp(fit.offsetByCategory.get(category) ?? 0);
+}
+
+// ------------------------------------------------------- peer-odds model
+
+// Features are snapshot figures only: 7-day change, tracked age, chain
+// count, and log TVL relative to the category's labelled peers (the
+// size effect the backtest exposes: smaller peers more often carry a
+// high mcap/TVL). The label is ratio at or above the category median
+// ratio among labelled peers (global median when a category has fewer
+// than 3). A plain logistic fit by gradient descent, fixed steps.
+function oddsFeatures(p: Protocol, ageDays: number | null, relLogTvl: number): number[] {
+  return [
+    1,
+    (p.change_7d ?? 0) / 20,
+    Math.log1p(Math.max(ageDays ?? 0, 0)) / 2,
+    p.chains.length / 3,
+    relLogTvl,
+  ];
+}
+
+function fitLogistic(x: number[][], y: number[]): number[] {
+  const w = [0, 0, 0, 0, 0];
+  const n = x.length;
+  for (let iter = 0; iter < 400; iter++) {
+    const g = [0, 0, 0, 0, 0];
+    for (let i = 0; i < n; i++) {
+      let z = 0;
+      for (let j = 0; j < 5; j++) z += w[j]! * x[i]![j]!;
+      const pr = 1 / (1 + Math.exp(-clamp(z, -30, 30)));
+      for (let j = 0; j < 5; j++) g[j]! += (pr - y[i]!) * x[i]![j]!;
+    }
+    for (let j = 0; j < 5; j++) w[j]! -= 0.1 * (g[j]! / n + 0.01 * w[j]!);
+  }
+  return w;
+}
+
+function logisticProb(w: number[], features: number[]): number {
+  let z = 0;
+  for (let j = 0; j < 5; j++) z += w[j]! * features[j]!;
+  return 1 / (1 + Math.exp(-clamp(z, -30, 30)));
+}
+
+// AUC by direct pair counting (ties score a half).
+function aucOf(scores: number[], labels: boolean[]): { auc: number; pos: number; neg: number } {
+  const posScores: number[] = [];
+  const negScores: number[] = [];
+  scores.forEach((s, i) => (labels[i] ? posScores : negScores).push(s));
+  let wins = 0;
+  for (const p of posScores) {
+    for (const q of negScores) wins += p > q ? 1 : p === q ? 0.5 : 0;
+  }
+  const denom = posScores.length * negScores.length;
+  return { auc: denom === 0 ? 0.5 : wins / denom, pos: posScores.length, neg: negScores.length };
+}
+
+function spearmanOf(pred: number[], actual: number[]): number {
+  const rankOf = (v: number[]): number[] => {
+    const order = v.map((_, i) => i).sort((x, y) => v[x]! - v[y]! || x - y);
+    const r = new Array<number>(v.length);
+    order.forEach((idx, pos) => {
+      r[idx] = pos;
+    });
+    return r;
+  };
+  const rp = rankOf(pred);
+  const ra = rankOf(actual);
+  const n = pred.length;
+  let d2 = 0;
+  for (let i = 0; i < n; i++) d2 += (rp[i]! - ra[i]!) * (rp[i]! - ra[i]!);
+  return 1 - (6 * d2) / (n * (n * n - 1));
+}
+
+function backtestLine(pred: number[], actual: number[]): BacktestLine {
+  const errs = pred.map((p, i) => Math.abs(Math.log(p / actual[i]!)));
+  const within = (k: number): number =>
+    pred.filter((p, i) => Math.max(p / actual[i]!, actual[i]! / p) <= k).length / pred.length;
+  return {
+    med_abs_log: round4(median(errs.slice().sort((x, y) => x - y))),
+    within2_pct: round4(within(2)),
+    within3_pct: round4(within(3)),
+    spearman: round4(spearmanOf(pred, actual)),
+  };
+}
+
+// Deterministic PRNG for the bootstrap (Numerical Recipes LCG): the
+// same seed every run, so two runs write identical bytes.
+function lcg(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
 }
 
 const PRODUCT_CATEGORIES = new Set([
@@ -781,6 +1018,23 @@ export function buildRadar(snap: Snapshot): Radar {
   allRatios.sort((a, b) => a - b);
   const globalMedian = clamp(median(allRatios), 0.1, 4);
 
+  const asOfDay = dayNumber(snap.as_of);
+  const ageOf = (p: Protocol): number | null =>
+    p.listed_at === null ? null : Math.max(0, asOfDay - dayNumber(p.listed_at));
+
+  // Labelled peers and the size-curve fit they support.
+  const labelled: LabelledPeer[] = trading
+    .filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0)
+    .map((p) => ({
+      p,
+      logTvl: Math.log(p.tvl_usd),
+      logMcap: Math.log(p.mcap_usd!),
+      ratio: p.mcap_usd! / p.tvl_usd,
+      ageDays: ageOf(p),
+    }))
+    .sort((x, y) => bySlug(x.p, y.p));
+  const fit = fitSizeCurve(labelled);
+
   const categoryNames = new Set<string>();
   for (const p of snap.protocols) categoryNames.add(p.category ?? 'Uncategorized');
   const categories: CategoryStat[] = [...categoryNames].sort().map((category) => {
@@ -799,11 +1053,37 @@ export function buildRadar(snap: Snapshot): Radar {
       used_global: usedGlobal,
       p25: p25 === null ? null : round4(p25),
       p75: p75 === null ? null : round4(p75),
+      offset_factor: round4(categoryOffset(fit, category)),
+      labelled_count: fit.labelledByCategory.get(category) ?? 0,
     };
   });
   const statByCategory = new Map(categories.map((c) => [c.category, c]));
 
-  const asOfDay = dayNumber(snap.as_of);
+  // Peer-odds model: relative log TVL is measured against the
+  // category's labelled peers (global median when the category has
+  // none), the label is a ratio at or above the category median.
+  const globalLogTvlMedian = median(labelled.map((q) => q.logTvl).sort((x, y) => x - y));
+  const globalRatioMedian = median(labelled.map((q) => q.ratio).sort((x, y) => x - y));
+  const relLogTvlOf = (p: Protocol): number => {
+    const peers = labelled.filter((q) => (q.p.category ?? 'Uncategorized') === (p.category ?? 'Uncategorized'));
+    const base = peers.length > 0 ? median(peers.map((q) => q.logTvl).sort((x, y) => x - y)) : globalLogTvlMedian;
+    return Math.log(Math.max(p.tvl_usd, 1)) - base;
+  };
+  const oddsLabelOf = (q: LabelledPeer): boolean => {
+    const peers = labelled.filter((x) => (x.p.category ?? 'Uncategorized') === (q.p.category ?? 'Uncategorized'));
+    const med =
+      peers.length >= 3 ? median(peers.map((x) => x.ratio).sort((x, y) => x - y)) : globalRatioMedian;
+    return q.ratio >= med;
+  };
+  const peerTvlPctOf = (p: Protocol): number => {
+    const peers = labelled.filter((q) => (q.p.category ?? 'Uncategorized') === (p.category ?? 'Uncategorized'));
+    const pool = peers.length > 0 ? peers : labelled;
+    const below = pool.filter((q) => q.p.tvl_usd < p.tvl_usd).length;
+    return round4(below / pool.length);
+  };
+  const oddsX = labelled.map((q) => oddsFeatures(q.p, q.ageDays, relLogTvlOf(q.p)));
+  const oddsY = labelled.map((q) => (oddsLabelOf(q) ? 1 : 0));
+  const oddsW = fitLogistic(oddsX, oddsY);
 
   interface Scored {
     p: Protocol;
@@ -815,17 +1095,30 @@ export function buildRadar(snap: Snapshot): Radar {
     chain: number;
     damp: number;
     prod: number;
+    sizeBase: number;
+    offset: number;
+    odds: number;
   }
+  const scoreWith = (f: SizeCurveFit, p: Protocol, ageDays: number | null): number => {
+    const base = sizeCurveBase(f, p.tvl_usd) * categoryOffset(f, p.category ?? 'Uncategorized');
+    return base * momentumAdj(p.change_7d) * ageAdj(ageDays) * chainAdj(p.chains.length) * productAdj(p);
+  };
   const scored: Scored[] = preToken.map((p) => {
     const stat = statByCategory.get(p.category ?? 'Uncategorized')!;
-    const ageDays = p.listed_at === null ? null : Math.max(0, asOfDay - dayNumber(p.listed_at));
+    const ageDays = ageOf(p);
     const mom = momentumAdj(p.change_7d);
     const age = ageAdj(ageDays);
     const chain = chainAdj(p.chains.length);
-    const damp = tvlDampening(p.tvl_usd);
     const prod = productAdj(p);
-    const implied = Math.max(1, Math.round(p.tvl_usd * stat.multiple * mom * age * chain * damp * prod));
-    return { p, implied, ageDays, stat, mom, age, chain, damp, prod };
+    const sizeBase = sizeCurveBase(fit, p.tvl_usd);
+    const offset = categoryOffset(fit, p.category ?? 'Uncategorized');
+    // Size-curve factor against a flat multiple, normalized so $100M
+    // of TVL reads 1.000: below it the curve lifts small protocols,
+    // above it the curve holds mega-TVL protocols back.
+    const damp = Math.pow(Math.max(p.tvl_usd, 1) / 100_000_000, fit.b - 1);
+    const implied = Math.max(1, Math.round(sizeBase * offset * mom * age * chain * prod));
+    const odds = logisticProb(oddsW, oddsFeatures(p, ageDays, relLogTvlOf(p)));
+    return { p, implied, ageDays, stat, mom, age, chain, damp, prod, sizeBase, offset, odds };
   });
   scored.sort((a, b) => b.implied - a.implied || bySlug(a.p, b.p));
 
@@ -850,7 +1143,7 @@ export function buildRadar(snap: Snapshot): Radar {
       age_days: s.ageDays,
       listed_at: s.p.listed_at,
       watchlist: watch.has(s.p.slug),
-      multiple: s.stat.multiple,
+      multiple: round4((s.sizeBase * s.offset) / Math.max(s.p.tvl_usd, 1)),
       category_median: s.stat.median,
       comp_count: s.stat.comp_count,
       momentum_adj: round4(s.mom),
@@ -863,8 +1156,56 @@ export function buildRadar(snap: Snapshot): Radar {
       plan_budget_usd: plan.budget,
       plan_weekly_minutes: plan.weeklyMinutes,
       plan_risk: plan.mainRisk,
+      size_curve_usd: Math.round(s.sizeBase),
+      cat_offset: round4(s.offset),
+      // Display guard: the logistic probability is never exactly 0 or
+      // 1, so keep the rounded value inside (0, 1).
+      peer_odds: clamp(round4(s.odds), 0.001, 0.999),
+      rank_p10: null,
+      rank_p90: null,
+      top10_freq: null,
+      // Pro-rata scenario arithmetic: a pool of 5% of the implied
+      // value shared equally among N farmers. Breakeven is the N at
+      // which one farmer's share equals this plan's budget cap.
+      breakeven_farmers: Math.max(1, Math.round((value * 0.05) / Math.max(plan.budget, 1))),
+      ev_10k_usd: Math.round((value * 0.05) / 10000),
+      peer_tvl_pct: peerTvlPctOf(s.p),
     });
   });
+
+  // Bootstrap rank ranges: resample the labelled peers with
+  // replacement, refit the size curve, and re-rank the whole board.
+  // The head of the board gets a rank range instead of a false point
+  // estimate. Seeded LCG, fixed run count: deterministic.
+  const BOOT_RUNS = 240;
+  const bootTop = rows.slice(0, 40);
+  const bootSamples = new Map<string, number[]>(bootTop.map((r) => [r.slug, []]));
+  const bootTop10 = new Map<string, number>(bootTop.map((r) => [r.slug, 0]));
+  {
+    const rand = lcg(0x9e3779b9);
+    const n = labelled.length;
+    for (let run = 0; run < BOOT_RUNS; run++) {
+      const sample: LabelledPeer[] = [];
+      for (let i = 0; i < n; i++) sample.push(labelled[Math.floor(rand() * n)]!);
+      const refit = fitSizeCurve(sample);
+      const rescored = scored
+        .map((s) => ({ slug: s.p.slug, value: scoreWith(refit, s.p, s.ageDays) }))
+        .sort((x, y) => y.value - x.value || (x.slug < y.slug ? -1 : 1));
+      rescored.forEach((r, i) => {
+        const list = bootSamples.get(r.slug);
+        if (list !== undefined) {
+          list.push(i + 1);
+          if (i < 10) bootTop10.set(r.slug, bootTop10.get(r.slug)! + 1);
+        }
+      });
+    }
+  }
+  for (const row of bootTop) {
+    const samples = bootSamples.get(row.slug)!.slice().sort((x, y) => x - y);
+    row.rank_p10 = samples[Math.floor((samples.length - 1) * 0.1)]!;
+    row.rank_p90 = samples[Math.ceil((samples.length - 1) * 0.9)]!;
+    row.top10_freq = round4(bootTop10.get(row.slug)! / BOOT_RUNS);
+  }
 
   const liveRows: LiveRow[] = trading
     .filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0)
@@ -914,45 +1255,102 @@ export function buildRadar(snap: Snapshot): Radar {
     if (v > tradedDist.p75) aboveTradedP75++;
     if (v >= tradedDist.p25 && v <= tradedDist.p75) withinTradedIqr++;
   }
-  // Sensitivity: re-rank the whole pre-token field with every category
-  // multiple moved to the low (p25) or high (p75) end of its traded
-  // peers' middle half, holding every other factor at its board value.
-  // Categories on the global fallback move to the global p25/p75.
-  const globalP25 = clamp(allRatios[Math.floor((allRatios.length - 1) * 0.25)]!, 0.1, 4);
-  const globalP75 = clamp(allRatios[Math.ceil((allRatios.length - 1) * 0.75)]!, 0.1, 4);
-  const sensitivity = (edge: 'p25' | 'p75'): Sensitivity => {
-    const rescored = scored.map((s) => {
-      const edgeMultiple = s.stat.used_global
-        ? edge === 'p25'
-          ? globalP25
-          : globalP75
-        : clamp(edge === 'p25' ? s.stat.p25 ?? s.stat.multiple : s.stat.p75 ?? s.stat.multiple, 0.1, 4);
-      return {
-        slug: s.p.slug,
-        name: s.p.name,
-        value: s.p.tvl_usd * edgeMultiple * s.mom * s.age * s.chain * s.damp * s.prod,
-      };
-    });
-    rescored.sort((a, b) => b.value - a.value || (a.slug < b.slug ? -1 : 1));
-    const scenarioRank = new Map(rescored.map((s, i) => [s.slug, i + 1]));
-    const baseTop10 = rows.slice(0, 10);
-    const scenarioTop10 = new Set(rescored.slice(0, 10).map((s) => s.slug));
-    let overlap = 0;
-    let maxShift = 0;
-    for (const r of baseTop10) {
-      if (scenarioTop10.has(r.slug)) overlap++;
-      maxShift = Math.max(maxShift, Math.abs(scenarioRank.get(r.slug)! - r.rank));
-    }
-    return { top10_overlap: overlap, rank1_name: rescored[0]!.name, max_shift: maxShift };
-  };
   const health: ModelHealth = {
     implied: impliedDist,
     traded_mcap: tradedDist,
     bands,
     above_traded_p75: aboveTradedP75,
     within_traded_iqr: withinTradedIqr,
-    sens_down: sensitivity('p25'),
-    sens_up: sensitivity('p75'),
+  };
+
+  // Leave-one-out backtest on the labelled peers: every peer is
+  // predicted by a model fitted without it. Three models race on the
+  // same protocol: v5 (Huber size curve + shrunk category offset +
+  // adjustments), the v4 category-median multiple with the same
+  // adjustments and dampening, and a TVL-only global median.
+  const actual = labelled.map((q) => q.p.mcap_usd!);
+  const predV5: number[] = [];
+  const predCat: number[] = [];
+  const predTvl: number[] = [];
+  const catMultipleExcl = (q: LabelledPeer): number => {
+    const peers = labelled.filter(
+      (x) => x.p.slug !== q.p.slug && (x.p.category ?? 'Uncategorized') === (q.p.category ?? 'Uncategorized'),
+    );
+    if (peers.length < 3) {
+      const rest = labelled.filter((x) => x.p.slug !== q.p.slug).map((x) => clamp(x.ratio, 0.02, 10));
+      return clamp(median(rest.sort((x, y) => x - y)), 0.1, 4);
+    }
+    return clamp(median(peers.map((x) => clamp(x.ratio, 0.02, 10)).sort((x, y) => x - y)), 0.1, 4);
+  };
+  for (const q of labelled) {
+    const rest = labelled.filter((x) => x.p.slug !== q.p.slug);
+    const looFit = fitSizeCurve(rest);
+    predV5.push(
+      sizeCurveBase(looFit, q.p.tvl_usd) *
+        categoryOffset(looFit, q.p.category ?? 'Uncategorized') *
+        momentumAdj(q.p.change_7d) *
+        ageAdj(q.ageDays) *
+        chainAdj(q.p.chains.length),
+    );
+    const dampOld = q.p.tvl_usd <= 100_000_000 ? 1 : Math.pow(100_000_000 / q.p.tvl_usd, 0.12);
+    predCat.push(
+      q.p.tvl_usd * catMultipleExcl(q) * momentumAdj(q.p.change_7d) * ageAdj(q.ageDays) * chainAdj(q.p.chains.length) * dampOld,
+    );
+    const restRatios = rest.map((x) => clamp(x.ratio, 0.02, 10)).sort((x, y) => x - y);
+    predTvl.push(q.p.tvl_usd * clamp(median(restRatios), 0.1, 4));
+  }
+  const auc100 = aucOf(predV5, actual.map((m) => m >= 100_000_000));
+  // Calibration quintiles: peers grouped by v5 predicted value.
+  const byPred = labelled.map((_, i) => i).sort((x, y) => predV5[x]! - predV5[y]!);
+  const calib: [number, number, number][] = [];
+  for (let k = 0; k < 5; k++) {
+    const chunk = byPred.slice(Math.floor((k * byPred.length) / 5), Math.floor(((k + 1) * byPred.length) / 5));
+    calib.push([
+      chunk.length,
+      Math.round(median(chunk.map((i) => predV5[i]!).sort((x, y) => x - y))),
+      Math.round(median(chunk.map((i) => actual[i]!).sort((x, y) => x - y))),
+    ]);
+  }
+  // Peer-odds leave-one-out: refit the logistic model without each
+  // peer, then score it; quartiles compare predicted chance with the
+  // rate that actually landed above its category median.
+  const oddsLoo: number[] = [];
+  for (let i = 0; i < labelled.length; i++) {
+    const w = fitLogistic(
+      oddsX.filter((_, j) => j !== i),
+      oddsY.filter((_, j) => j !== i),
+    );
+    oddsLoo.push(logisticProb(w, oddsX[i]!));
+  }
+  const oddsAuc = aucOf(oddsLoo, oddsY.map((y) => y === 1));
+  const byOdds = labelled.map((_, i) => i).sort((x, y) => oddsLoo[x]! - oddsLoo[y]!);
+  const oddsCalib: [number, number, number][] = [];
+  for (let k = 0; k < 4; k++) {
+    const chunk = byOdds.slice(Math.floor((k * byOdds.length) / 4), Math.floor(((k + 1) * byOdds.length) / 4));
+    oddsCalib.push([
+      chunk.length,
+      round4(chunk.reduce((s, i) => s + oddsLoo[i]!, 0) / chunk.length),
+      round4(chunk.reduce((s, i) => s + oddsY[i]!, 0) / chunk.length),
+    ]);
+  }
+  const evidence: Evidence = {
+    labelled: labelled.length,
+    slope_b: round4(fit.b),
+    intercept_a: round4(fit.a),
+    doubling: round4(Math.pow(2, fit.b)),
+    v5: backtestLine(predV5, actual),
+    cat_median: backtestLine(predCat, actual),
+    tvl_only: backtestLine(predTvl, actual),
+    auc_100m: round4(auc100.auc),
+    auc_100m_pos: auc100.pos,
+    auc_100m_neg: auc100.neg,
+    odds_auc: round4(oddsAuc.auc),
+    odds_pos: oddsAuc.pos,
+    odds_neg: oddsAuc.neg,
+    calib,
+    odds_calib: oddsCalib,
+    bootstrap_runs: BOOT_RUNS,
+    boot_top10_stable: rows.slice(0, 10).filter((r) => (r.top10_freq ?? 0) >= 0.5).length,
   };
 
   return {
@@ -969,6 +1367,7 @@ export function buildRadar(snap: Snapshot): Radar {
     live_top: liveRows.slice(0, 15),
     live_by_category: liveByCategory,
     health,
+    evidence,
   };
 }
 
@@ -1009,7 +1408,15 @@ export function boardIssue(rows: BoardRow[], snap: Snapshot): string | null {
 // Row layout: [rank, slug, name, catIdx, chainIdx[], tvl, change7d, ageDays,
 //   implied, multiple, momentumAdj, ageAdj, chainAdj, dampening, compCount,
 //   watchlistFlag, listedAt, productAdj, farmSteps[], planWeeks,
-//   planBudgetUsd, planWeeklyMinutes, planRisk]
+//   planBudgetUsd, planWeeklyMinutes, planRisk, sizeCurveUsd, catOffset,
+//   peerOdds, rankP10, rankP90, top10Freq, breakevenFarmers, ev10kUsd]
+// Category layout: [name, compCount, median, multiple, usedGlobal, p25, p75,
+//   offsetFactor, labelledCount]
+// Evidence layout: [labelled, slopeB, interceptA, doubling,
+//   v5[medAbsLog, within2, within3, spearman], catMedian[...], tvlOnly[...],
+//   auc100m, aucPos, aucNeg, oddsAuc, oddsPos, oddsNeg,
+//   calib[[n, predMedian, actualMedian] x5],
+//   oddsCalib[[n, meanProb, actualRate] x4], bootstrapRuns, bootTop10Stable]
 export function dataScript(radar: Radar): string {
   const catNames = radar.categories.map((c) => c.category);
   const catIdx = new Map(catNames.map((c, i) => [c, i]));
@@ -1048,6 +1455,15 @@ export function dataScript(radar: Radar): string {
     r.plan_budget_usd,
     r.plan_weekly_minutes,
     r.plan_risk,
+    r.size_curve_usd,
+    r.cat_offset,
+    r.peer_odds,
+    r.rank_p10,
+    r.rank_p90,
+    r.top10_freq,
+    r.breakeven_farmers,
+    r.ev_10k_usd,
+    r.peer_tvl_pct,
   ]);
   const live = radar.live_top.map((l) => [l.name, l.symbol, catIdx.get(l.category)!, l.tvl_usd, l.mcap_usd, l.ratio]);
   const liveCat: Record<string, unknown[]> = {};
@@ -1063,24 +1479,47 @@ export function dataScript(radar: Radar): string {
     trading: radar.trading_count,
     wl: [radar.watchlist_covered, radar.watchlist_total],
     gmed: radar.global_median,
-    cats: radar.categories.map((c) => [c.category, c.comp_count, c.median, c.multiple, c.used_global ? 1 : 0, c.p25, c.p75]),
+    cats: radar.categories.map((c) => [
+      c.category,
+      c.comp_count,
+      c.median,
+      c.multiple,
+      c.used_global ? 1 : 0,
+      c.p25,
+      c.p75,
+      c.offset_factor,
+      c.labelled_count,
+    ]),
     chains: chainNames,
     rows,
     live,
     liveCat,
     // Model health: [implied dist, traded mcap dist, value bands,
-    //   rows above traded p75, rows inside traded middle half,
-    //   sensitivity x0.8 [overlap, rank1 name, max shift],
-    //   sensitivity x1.2 [overlap, rank1 name, max shift]]
-    health: [
-      distArr(h.implied),
-      distArr(h.traded_mcap),
-      h.bands,
-      h.above_traded_p75,
-      h.within_traded_iqr,
-      [h.sens_down.top10_overlap, h.sens_down.rank1_name, h.sens_down.max_shift],
-      [h.sens_up.top10_overlap, h.sens_up.rank1_name, h.sens_up.max_shift],
-    ],
+    //   rows above traded p75, rows inside traded middle half]
+    health: [distArr(h.implied), distArr(h.traded_mcap), h.bands, h.above_traded_p75, h.within_traded_iqr],
+    evidence: (() => {
+      const e = radar.evidence;
+      const line = (l: BacktestLine): number[] => [l.med_abs_log, l.within2_pct, l.within3_pct, l.spearman];
+      return [
+        e.labelled,
+        e.slope_b,
+        e.intercept_a,
+        e.doubling,
+        line(e.v5),
+        line(e.cat_median),
+        line(e.tvl_only),
+        e.auc_100m,
+        e.auc_100m_pos,
+        e.auc_100m_neg,
+        e.odds_auc,
+        e.odds_pos,
+        e.odds_neg,
+        e.calib,
+        e.odds_calib,
+        e.bootstrap_runs,
+        e.boot_top10_stable,
+      ];
+    })(),
   };
   return `window.RADAR_DATA=${JSON.stringify(data)};\n`;
 }

@@ -123,14 +123,17 @@ export interface BoardRow {
   plan_risk: string;
   size_curve_usd: number; // exp(a) x TVL^b, before category offset and adjustments
   cat_offset: number; // exp(shrunk median log residual) for the category
-  peer_odds: number; // modelled chance (0..1) of landing above the category median mcap/TVL
+  launch_value_usd: number; // value if the token launches: size curve x offset x kept adjustments
+  launch_odds: number; // modelled chance (0..1) that a protocol like this records a token
+  cat_traded: number; // protocols in this category (non-product universe) recording a token
+  cat_total: number; // protocols in this category in the non-product universe
   rank_p10: number | null; // bootstrap rank range, top 40 rows only
   rank_p90: number | null;
   top10_freq: number | null; // share of bootstrap refits placing the row in the top 10
   breakeven_farmers: number; // farmers sharing a 5%-of-value pool pro-rata at which EV = plan budget
   ev_10k_usd: number; // pro-rata EV of a 5% pool split among 10,000 equal farmers
   peer_tvl_pct: number; // percentile of this TVL among the category's labelled peers (global peers if none)
-  ev_rate: number; // share of the category's snapshot protocols that record a token, shrunk toward the global rate
+  ev_rate: number; // category token-record rate in the non-product universe (cat_traded / cat_total)
   ev_lo_usd: number; // launch-rate-weighted EV of a 5% pool split among 50,000 farmers
   ev_hi_usd: number; // launch-rate-weighted EV of a 5% pool split among 1,000 farmers
   data_flags: number; // missing snapshot fields bitmask: 1 change_7d, 2 listed_at, 4 category
@@ -175,44 +178,60 @@ export interface BacktestLine {
 }
 
 export interface GridSearch {
-  combos: number; // parameter combinations raced leave-one-out
+  combos: number; // launch-parameter combinations raced leave-one-out
   chosen: [number, number, number, number]; // [offset shrink, momentum weight, age weight, chain weight] in force
-  kept_default: boolean; // true when no combo beat the default by the adoption margin
-  mae_default: number; // leave-one-out mean |log(pred/actual)| of the default combo
-  mae_chosen: number;
-  top20_default: number; // leave-one-out precision@20 of the default combo
-  top20_chosen: number;
+  mae_chosen: number; // leave-one-out mean |log(pred/actual)| of the chosen combo
+  mae_v7: number; // same protocol, v7 combo (shrink 20, weights 0.5/0.5/0.5)
+  within2_chosen: number;
+  within2_v7: number;
+  top20_chosen: number; // leave-one-out precision@20
+  top20_v7: number;
   top: [number, number, number, number, number, number][]; // best 5 combos: [shrink, w_mom, w_age, w_chain, mae, top20]
+  ablation: [number, number, number, number][]; // [term 0 offset/1 momentum/2 age/3 chains, weight in force, MAE with term removed (or set 0.5 when dropped), altered weight]
+}
+
+export interface OddsEvidence {
+  n: number; // non-product universe size (traded + genuine pre-token)
+  pos: number; // of those, protocols recording a token
+  auc: number; // leave-one-out AUC of the final odds model
+  brier: number; // leave-one-out Brier score
+  base_brier: number; // Brier of predicting the global token-record rate for everyone
+  terms: number[]; // kept feature indices into ODDS_TERMS after backward selection
+  coef: number[]; // [intercept, then one coefficient per ODDS_TERMS entry, 0 when dropped]
+  ablation: [number, number, number][]; // [term index, LOO Brier without it, LOO AUC without it]
+  calib: [number, number, number][]; // quartiles by LOO odds: [n, mean predicted prob, actual token-record rate]
 }
 
 export interface Evidence {
-  labelled: number; // traded peers with mcap and TVL reported: the backtest sample
+  labelled: number; // traded peers with mcap and TVL reported: the launch-value backtest sample
   slope_b: number; // Huber size-curve slope on log TVL
   intercept_a: number;
   doubling: number; // value multiplier when TVL doubles: 2^b
-  tuned: BacktestLine; // size curve with grid-searched shrink and adjustment weights
+  launch: BacktestLine; // v8 launch value, leave-one-out on labelled peers
+  launch_v7: BacktestLine; // v7 model (shrink 20, weights 0.5/0.5/0.5), same protocol
+  launch_mae: number; // mean |log(pred/actual)|, v8 launch
+  launch_v7_mae: number;
   grid: GridSearch;
-  cat_median: BacktestLine; // v4-style category-median baseline, same leave-one-out protocol
+  twofold: [number, number, number, number]; // [v8 MAE, v8 within-2x, v7 MAE, v7 within-2x], two-fold split by slug hash
+  cat_median: BacktestLine; // flat category-median baseline, same leave-one-out protocol
   tvl_only: BacktestLine; // global-median baseline
-  auc_100m: number; // tuned score discriminating actual mcap >= $100M among labelled peers
+  auc_100m: number; // launch score discriminating actual mcap >= $100M among labelled peers
   auc_100m_pos: number;
   auc_100m_neg: number;
-  odds_auc: number; // peer-odds model, leave-one-out
-  odds_pos: number;
-  odds_neg: number;
-  calib: [number, number, number][]; // quintiles by predicted value: [n, predicted median $, actual median $]
-  odds_calib: [number, number, number][]; // quartiles by odds: [n, mean predicted prob, actual rate]
+  odds: OddsEvidence;
+  calib: [number, number, number][]; // quintiles by predicted launch value: [n, predicted median $, actual median $]
   bootstrap_runs: number;
   boot_top10_stable: number; // base top-10 rows in the top 10 in at least half the refits
-  pct_calib: [number, number, number, number, number, number][]; // deciles by predicted value: [n, predicted percentile, median actual percentile, actual p25 pct, actual p75 pct, share inside the 80% residual band]
-  band_lo: number; // 10th percentile of log(actual/pred) over the LOO backtest, as a factor
+  pct_calib: [number, number, number, number, number, number][]; // deciles by predicted launch value
+  band_lo: number; // 10th percentile of log(actual/pred) over the launch LOO backtest, as a factor
   band_hi: number; // 90th percentile of the same, as a factor
   band_coverage: number; // share of peers whose actual value fell inside pred x [band_lo, band_hi]
-  top_hit: [number, number, number]; // precision@20: predicted top 20 that are truly top 20, for tuned / category-median / TVL-only
+  top_hit: [number, number, number, number]; // precision@20 for v8 launch / v7 / category-median / TVL-only
 }
 
 export interface ModelHealth {
-  implied: Distribution; // board rows' implied values
+  implied: Distribution; // board rows' implied values (launch x odds)
+  launch: Distribution; // board rows' launch values (before odds)
   traded_mcap: Distribution; // market caps of already-trading protocols
   bands: [number, number, number, number]; // board rows by implied value: <$10M, $10-100M, $100M-1B, >=$1B
   above_traded_p75: number; // board rows valued above the traded market-cap p75
@@ -414,44 +433,103 @@ function categoryOffset(fit: SizeCurveFit, category: string): number {
   return Math.exp(fit.offsetByCategory.get(category) ?? 0);
 }
 
-// ------------------------------------------------------- peer-odds model
+// ----------------------------------------------------- launch-odds model
 
-// Features are snapshot figures only: 7-day change, tracked age, chain
-// count, and log TVL relative to the category's labelled peers (the
-// size effect the backtest exposes: smaller peers more often carry a
-// high mcap/TVL). The label is ratio at or above the category median
-// ratio among labelled peers (global median when a category has fewer
-// than 3). A plain logistic fit by gradient descent, fixed steps.
-function oddsFeatures(p: Protocol, ageDays: number | null, relLogTvl: number): number[] {
+// Launch odds: the modelled chance that a protocol like this one
+// records a token. The snapshot carries no launch timeline, so its
+// only launch-frequency evidence is cross-sectional: among the
+// non-product universe (traded protocols plus genuine pre-token
+// protocols), which ones record a token? A ridge logistic model on
+// snapshot figures only: log TVL, tracked age, chain breadth, 7-day
+// momentum, the category's token-record rate, and a
+// listing-date-unreported indicator (older protocols predate
+// DefiLlama's tracking records, so the gap itself carries age
+// information). Backward selection in buildRadar keeps only terms
+// whose removal worsens leave-one-out Brier score.
+const ODDS_TERMS = ['logtvl', 'age', 'chains', 'mom', 'catrate', 'missage'];
+
+function oddsFeatureValues(p: Protocol, ageDays: number | null, catRate: number): number[] {
+  const rate = clamp(catRate, 0.001, 0.999);
   return [
-    1,
-    (p.change_7d ?? 0) / 20,
-    Math.log1p(Math.max(ageDays ?? 0, 0)) / 2,
-    p.chains.length / 3,
-    relLogTvl,
+    Math.log(Math.max(p.tvl_usd, 1)) - Math.log(100_000_000),
+    Math.log1p(Math.max(ageDays ?? 0, 0) / 365),
+    Math.log1p(p.chains.length),
+    Math.tanh((p.change_7d ?? 0) / 25),
+    Math.log(rate / (1 - rate)),
+    ageDays === null ? 1 : 0,
   ];
 }
 
-function fitLogistic(x: number[][], y: number[]): number[] {
-  const w = [0, 0, 0, 0, 0];
-  const n = x.length;
-  for (let iter = 0; iter < 400; iter++) {
-    const g = [0, 0, 0, 0, 0];
-    for (let i = 0; i < n; i++) {
-      let z = 0;
-      for (let j = 0; j < 5; j++) z += w[j]! * x[i]![j]!;
-      const pr = 1 / (1 + Math.exp(-clamp(z, -30, 30)));
-      for (let j = 0; j < 5; j++) g[j]! += (pr - y[i]!) * x[i]![j]!;
+function designRow(terms: number[], features: number[]): number[] {
+  return [1, ...terms.map((t) => features[t]!)];
+}
+
+// Gaussian elimination with partial pivoting for the small IRLS systems.
+function solveLinear(a: number[][], b: number[]): number[] {
+  const k = b.length;
+  const m = a.map((row, i) => [...row, b[i]!]);
+  for (let col = 0; col < k; col++) {
+    let piv = col;
+    for (let r = col + 1; r < k; r++) if (Math.abs(m[r]![col]!) > Math.abs(m[piv]![col]!)) piv = r;
+    const tmp = m[col]!;
+    m[col] = m[piv]!;
+    m[piv] = tmp;
+    const d = m[col]![col]! || 1e-12;
+    for (let r = 0; r < k; r++) {
+      if (r === col) continue;
+      const f = m[r]![col]! / d;
+      for (let c = col; c <= k; c++) m[r]![c]! -= f * m[col]![c]!;
     }
-    for (let j = 0; j < 5; j++) w[j]! -= 0.1 * (g[j]! / n + 0.01 * w[j]!);
+  }
+  return m.map((row, i) => row[k]! / (row[i]! || 1e-12));
+}
+
+// Ridge logistic regression by IRLS: Newton steps on the penalised
+// log-likelihood (ridge 1 on every coefficient except the intercept).
+// Deterministic: fixed iteration cap and tolerance, warm starts only
+// from other fits inside this program.
+function fitLogisticIrls(x: number[][], y: number[], start?: number[]): number[] {
+  const k = x[0]!.length;
+  const w = start ? start.slice() : new Array<number>(k).fill(0);
+  for (let iter = 0; iter < 30; iter++) {
+    const g = new Array<number>(k).fill(0);
+    const h: number[][] = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+    for (let i = 0; i < x.length; i++) {
+      let z = 0;
+      for (let j = 0; j < k; j++) z += w[j]! * x[i]![j]!;
+      const pr = 1 / (1 + Math.exp(-clamp(z, -30, 30)));
+      const v = pr * (1 - pr) + 1e-9;
+      const r = pr - y[i]!;
+      for (let j = 0; j < k; j++) {
+        g[j]! += r * x[i]![j]!;
+        for (let m2 = 0; m2 < k; m2++) h[j]![m2]! += v * x[i]![j]! * x[i]![m2]!;
+      }
+    }
+    for (let j = 1; j < k; j++) {
+      g[j]! += w[j]!;
+      h[j]![j]! += 1;
+    }
+    const step = solveLinear(h, g);
+    let mx = 0;
+    for (let j = 0; j < k; j++) {
+      w[j]! -= step[j]!;
+      mx = Math.max(mx, Math.abs(step[j]!));
+    }
+    if (mx < 1e-9) break;
   }
   return w;
 }
 
 function logisticProb(w: number[], features: number[]): number {
   let z = 0;
-  for (let j = 0; j < 5; j++) z += w[j]! * features[j]!;
+  for (let j = 0; j < w.length; j++) z += w[j]! * features[j]!;
   return 1 / (1 + Math.exp(-clamp(z, -30, 30)));
+}
+
+function brierOf(pred: number[], y: number[]): number {
+  let s = 0;
+  for (let i = 0; i < pred.length; i++) s += (pred[i]! - y[i]!) * (pred[i]! - y[i]!);
+  return s / pred.length;
 }
 
 // AUC by direct pair counting (ties score a half).
@@ -1006,7 +1084,7 @@ export interface FarmPlan {
   mainRisk: string;
 }
 
-function farmPlan(p: Protocol, ageDays: number | null, onWatchlist: boolean): FarmPlan {
+function farmPlan(p: Protocol, ageDays: number | null, onWatchlist: boolean, launchOdds: number): FarmPlan {
   const book = PLAYBOOKS[familyOf(p.category)];
   const chains = p.chains.length > 0 ? p.chains : ['Ethereum'];
   const first = chains[0]!;
@@ -1019,10 +1097,17 @@ function farmPlan(p: Protocol, ageDays: number | null, onWatchlist: boolean): Fa
       ? `work on ${first} (fees ${gasUsd(first)} per transaction)`
       : `start on ${first} (fees ${gasUsd(first)} per transaction) and mirror a smaller position on ${second} in week 3 (fees ${gasUsd(second)})`;
   const watchNote = onWatchlist
-    ? ' This protocol sits on the 40-protocol watchlist (at least $50M TVL, no token recorded), so the full tier size is justified.'
+    ? ' On the 40-protocol watchlist (≥$50M TVL), so full tier size is justified.'
     : '';
+  const oddsNote =
+    launchOdds < 0.3
+      ? ` Launch odds are low (${Math.round(launchOdds * 100)}%): hold the first tranche at the ${money(n.test)} test size until the week-3 recheck.`
+      : launchOdds >= 0.7
+        ? ` Launch odds are high (${Math.round(launchOdds * 100)}%): commit on schedule; the withdrawal test still gates any claim.`
+        : '';
+  const ownFigures = ` Sizing figures: TVL ${money(p.tvl_usd)} on ${chains.length} chain${chains.length === 1 ? '' : 's'}, 7-day ${p.change_7d === null ? 'n/a' : `${p.change_7d > 0 ? '+' : ''}${p.change_7d.toFixed(1)}%`}, tracked ${ageDays === null ? 'pre-records' : `${ageDays} days`} with no token recorded.`;
   const steps = [
-    `Set up a fresh wallet and fund it with ${money(n.core)} of working capital plus a ${money(n.test)} test amount and a gas buffer, then ${chainPlan}. Whole-plan budget cap: ${money(n.budget)} over ${n.weeks} weeks. Allow about 30 minutes and under $5 in bridge or funding fees for setup.${watchNote}`,
+    `Set up a fresh wallet and fund it with ${money(n.core)} of working capital plus a ${money(n.test)} test amount and a gas buffer, then ${chainPlan}. Whole-plan budget cap: ${money(n.budget)} over ${n.weeks} weeks. Setup: about 30 minutes, under $5 in fees.${watchNote}${ownFigures}${oddsNote}`,
     `Core position: ${pick(book.core, h, 3)(n)}. Start with the ${money(n.test)} test transaction (about 10 minutes) to verify the flow end to end, then commit the working capital over the following days.${momentumNote(p, n)}${ageNote(ageDays, n)}`,
     `Weekly cadence for ${n.weeks} weeks: every ${weekday}, ${pick(book.weekly, h, 5)(n)}. Budget ${n.minutes} minutes per session and ${n.weeklyGas} a week in gas or fees (about ${money(n.gasTotal)} across the plan); skip a week rather than forcing a transaction you do not understand.`,
     `Second surface: ${pick(book.second, h, 7)(n)}. Give it one ${n.minutes}-minute session in week 2 or 3, then fold it into the weekly review; total second-surface spend stays at or under ${money(n.second)}.`,
@@ -1092,29 +1177,26 @@ export function buildRadar(snap: Snapshot): Radar {
     }))
     .sort((x, y) => bySlug(x.p, y.p));
 
-  // Parameter grid search, leave-one-out on the labelled peers. The
-  // size curve itself (Huber a, b) is fixed by the fit; what the
-  // search tunes is how hard category offsets shrink toward the
-  // curve and how strongly the momentum, age and chain adjustments
-  // bend the value (weights act in log space: adj^w). Weights floor
-  // at 0.5: the search sets each named factor's strength, it never
-  // votes one out of the model. Objective: mean
-  // |log(pred/actual)|, ties broken by precision@20, then by
-  // closeness to the default combo (shrink 5, weights 1). Adoption
-  // guard: the winner must beat the default's MAE by 0.5% relative,
-  // else the default stays — 128 peers can overfit a grid, and the
-  // search table is published either way so the choice is auditable.
-  const GRID_SHRINKS = [2, 5, 10, 20];
-  const GRID_WEIGHTS = [0.5, 1, 1.5];
+  // Launch-value parameter selection, leave-one-out on the labelled
+  // peers. The Huber size curve is refit without each peer; what the
+  // grid tunes is the category-offset shrink and the momentum / age /
+  // chain adjustment weights (applied in log space: adj^w). Weights
+  // may be 0: a term that does not improve held-out error is dropped
+  // from launch value (age and chains can still enter through launch
+  // odds). Objective: mean |log(pred/actual)|, ties broken by
+  // within-2x rate, then closeness to the v7 combo. The v7 combo
+  // (shrink 20, weights 0.5/0.5/0.5) is inside the grid, so the
+  // chosen launch model is v7 unless a change earns its place
+  // held-out; the ablation table below prices every term.
+  const GRID_SHRINKS = [5, 10, 20, 40];
+  const GRID_WEIGHTS = [0, 0.25, 0.5, 1];
+  const V7_COMBO = { shrink: 20, wm: 0.5, wa: 0.5, wc: 0.5 };
   const actualMcap = labelled.map((q) => q.p.mcap_usd!);
   const logAdj = labelled.map((q) => [
     Math.log(momentumAdj(q.p.change_7d)),
     Math.log(ageAdj(q.ageDays)),
     Math.log(chainAdj(q.p.chains.length)),
   ]);
-  // Leave-one-out curve x offset base per shrink: the Huber line is
-  // refit without each peer once per shrink value, then every weight
-  // combo reuses those bases, so the grid costs 4 x n refits.
   const looBase = new Map<number, number[]>();
   for (const shrink of GRID_SHRINKS) {
     looBase.set(
@@ -1125,49 +1207,104 @@ export function buildRadar(snap: Snapshot): Radar {
       }),
     );
   }
+  const looCurveOnly: number[] = labelled.map((q) => {
+    const loo = fitSizeCurve(labelled.filter((x) => x.p.slug !== q.p.slug), 20);
+    return sizeCurveBase(loo, q.p.tvl_usd);
+  });
   const top20ActualSet = new Set(
     labelled.map((_, i) => i).sort((x, y) => actualMcap[x]! - actualMcap[y]!).slice(-20),
   );
-  interface Combo { shrink: number; wm: number; wa: number; wc: number; mae: number; top20: number }
+  interface Combo { shrink: number; wm: number; wa: number; wc: number; mae: number; within2: number; top20: number }
+  const evalCombo = (shrink: number, wm: number, wa: number, wc: number, baseOverride?: number[]): Combo => {
+    const base = baseOverride ?? looBase.get(shrink)!;
+    let maeSum = 0;
+    let within2 = 0;
+    const pred = base.map((b, i) => {
+      const v = b * Math.exp(wm * logAdj[i]![0]! + wa * logAdj[i]![1]! + wc * logAdj[i]![2]!);
+      maeSum += Math.abs(Math.log(v / actualMcap[i]!));
+      if (Math.max(v / actualMcap[i]!, actualMcap[i]! / v) <= 2) within2++;
+      return v;
+    });
+    const top = labelled.map((_, i) => i).sort((x, y) => pred[y]! - pred[x]!).slice(0, 20);
+    return {
+      shrink, wm, wa, wc,
+      mae: maeSum / labelled.length,
+      within2: within2 / labelled.length,
+      top20: top.filter((i) => top20ActualSet.has(i)).length / 20,
+    };
+  };
   const combos: Combo[] = [];
   for (const shrink of GRID_SHRINKS) {
-    const base = looBase.get(shrink)!;
     for (const wm of GRID_WEIGHTS) {
       for (const wa of GRID_WEIGHTS) {
-        for (const wc of GRID_WEIGHTS) {
-          let maeSum = 0;
-          const pred = base.map((b, i) => {
-            const v = b * Math.exp(wm * logAdj[i]![0]! + wa * logAdj[i]![1]! + wc * logAdj[i]![2]!);
-            maeSum += Math.abs(Math.log(v / actualMcap[i]!));
-            return v;
-          });
-          const top = labelled.map((_, i) => i).sort((x, y) => pred[y]! - pred[x]!).slice(0, 20);
-          combos.push({
-            shrink, wm, wa, wc,
-            mae: maeSum / labelled.length,
-            top20: top.filter((i) => top20ActualSet.has(i)).length / 20,
-          });
-        }
+        for (const wc of GRID_WEIGHTS) combos.push(evalCombo(shrink, wm, wa, wc));
       }
     }
   }
-  const defaultDist = (c: Combo): number =>
-    Math.abs(Math.log(c.shrink / OFFSET_SHRINK)) + Math.abs(c.wm - 1) + Math.abs(c.wa - 1) + Math.abs(c.wc - 1);
-  combos.sort((x, y) => x.mae - y.mae || y.top20 - x.top20 || defaultDist(x) - defaultDist(y));
-  const defaultCombo = combos.find((c) => c.shrink === OFFSET_SHRINK && c.wm === 1 && c.wa === 1 && c.wc === 1)!;
-  const bestCombo = combos[0]!;
-  const keptDefault = bestCombo.mae >= defaultCombo.mae * 0.995;
-  const chosenCombo = keptDefault ? defaultCombo : bestCombo;
+  const v7Dist = (c: Combo): number =>
+    Math.abs(Math.log(c.shrink / V7_COMBO.shrink)) + Math.abs(c.wm - V7_COMBO.wm) + Math.abs(c.wa - V7_COMBO.wa) + Math.abs(c.wc - V7_COMBO.wc);
+  combos.sort((x, y) => x.mae - y.mae || y.within2 - x.within2 || v7Dist(x) - v7Dist(y));
+  const chosenCombo = combos[0]!;
+  const v7Combo = evalCombo(V7_COMBO.shrink, V7_COMBO.wm, V7_COMBO.wa, V7_COMBO.wc);
+  // Term ablation: price each launch term against the chosen combo.
+  // A kept term is removed (weight 0, offset dropped); a dropped term
+  // is switched on at weight 0.5. The dashboard shows both MAEs.
+  const ablation: [number, number, number, number][] = [];
+  {
+    const noOffset = evalCombo(chosenCombo.shrink, chosenCombo.wm, chosenCombo.wa, chosenCombo.wc, looCurveOnly);
+    ablation.push([0, chosenCombo.shrink, round4(noOffset.mae), 0]);
+    const weights: [number, number, number] = [chosenCombo.wm, chosenCombo.wa, chosenCombo.wc];
+    weights.forEach((w, t) => {
+      const alt: [number, number, number] = [...weights];
+      alt[t] = w === 0 ? 0.5 : 0;
+      const c = evalCombo(chosenCombo.shrink, alt[0], alt[1], alt[2]);
+      ablation.push([t + 1, w, round4(c.mae), alt[t]!]);
+    });
+  }
   const grid: GridSearch = {
     combos: combos.length,
     chosen: [chosenCombo.shrink, chosenCombo.wm, chosenCombo.wa, chosenCombo.wc],
-    kept_default: keptDefault,
-    mae_default: round4(defaultCombo.mae),
     mae_chosen: round4(chosenCombo.mae),
-    top20_default: round4(defaultCombo.top20),
+    mae_v7: round4(v7Combo.mae),
+    within2_chosen: round4(chosenCombo.within2),
+    within2_v7: round4(v7Combo.within2),
     top20_chosen: round4(chosenCombo.top20),
+    top20_v7: round4(v7Combo.top20),
     top: combos.slice(0, 5).map((c) => [c.shrink, c.wm, c.wa, c.wc, round4(c.mae), round4(c.top20)]),
+    ablation,
   };
+  // Two-fold stability check: split the labelled peers by slug hash,
+  // fit each config on one half and predict the other, both ways.
+  // Selection used the full LOO protocol; this checks that the chosen
+  // config's edge over v7 is not an artefact of that selection.
+  const twofold: [number, number, number, number] = (() => {
+    const foldOf = (q: LabelledPeer): number => slugHash(q.p.slug) % 2;
+    const run = (cfg: { shrink: number; wm: number; wa: number; wc: number }): [number, number] => {
+      let maeSum = 0;
+      let within2 = 0;
+      for (let fold = 0; fold < 2; fold++) {
+        const train = labelled.filter((q) => foldOf(q) !== fold);
+        const test = labelled.filter((q) => foldOf(q) === fold);
+        const f = fitSizeCurve(train, cfg.shrink);
+        for (const q of test) {
+          const v =
+            sizeCurveBase(f, q.p.tvl_usd) *
+            categoryOffset(f, q.p.category ?? 'Uncategorized') *
+            Math.exp(
+              cfg.wm * Math.log(momentumAdj(q.p.change_7d)) +
+                cfg.wa * Math.log(ageAdj(q.ageDays)) +
+                cfg.wc * Math.log(chainAdj(q.p.chains.length)),
+            );
+          maeSum += Math.abs(Math.log(v / q.p.mcap_usd!));
+          if (Math.max(v / q.p.mcap_usd!, q.p.mcap_usd! / v) <= 2) within2++;
+        }
+      }
+      return [round4(maeSum / labelled.length), round4(within2 / labelled.length)];
+    };
+    const a = run(chosenCombo);
+    const b = run(V7_COMBO);
+    return [a[0], a[1], b[0], b[1]];
+  })();
   const fit = fitSizeCurve(labelled, chosenCombo.shrink);
   // Adjustment weights in force, applied in log space everywhere the
   // board is scored (full fit, bootstrap refits, backtest).
@@ -1201,51 +1338,95 @@ export function buildRadar(snap: Snapshot): Radar {
   });
   const statByCategory = new Map(categories.map((c) => [c.category, c]));
 
-  // Category token-record rate: of the snapshot protocols in a
-  // category, the share that already record a token. It is the only
-  // launch-frequency evidence the snapshot carries, so farm EV
-  // weights the pro-rata pool by it (shrunk toward the global rate
-  // with 10 pseudo-protocols so thin categories stay honest).
-  const globalTokenRate = trading.length / Math.max(snap.protocols.length, 1);
-  const launchByCategory = new Map<string, { rate: number; traded: number; total: number }>();
-  for (const name of categoryNames) {
-    const inCat = snap.protocols.filter((q) => (q.category ?? 'Uncategorized') === name);
-    const tradedN = inCat.filter((q) => !recordsNoToken(q)).length;
-    launchByCategory.set(name, {
-      rate: round4((tradedN + 10 * globalTokenRate) / (inCat.length + 10)),
-      traded: tradedN,
-      total: inCat.length,
+  // Launch-odds universe: every protocol that is not a traded-token
+  // product — the traded protocols plus the genuine pre-token field.
+  // The label is "records a token". Category token-record rates are
+  // computed on this universe, shrunk toward the global rate with 10
+  // pseudo-protocols; leave-one-out folds recompute the rate without
+  // the held-out protocol so no row grades its own homework.
+  const universe = snap.protocols.filter((p) => !recordsNoToken(p) || !isTradedProduct(p));
+  const uniY = universe.map((p) => (recordsNoToken(p) ? 0 : 1));
+  const uniAge = universe.map((p) => ageOf(p));
+  const globalRate = uniY.reduce((a, b) => a + b, 0) / Math.max(universe.length, 1);
+  const catTotal = new Map<string, number>();
+  const catTraded = new Map<string, number>();
+  universe.forEach((p, i) => {
+    const c = p.category ?? 'Uncategorized';
+    catTotal.set(c, (catTotal.get(c) ?? 0) + 1);
+    if (uniY[i] === 1) catTraded.set(c, (catTraded.get(c) ?? 0) + 1);
+  });
+  const catRateFull = (p: Protocol): number => {
+    const c = p.category ?? 'Uncategorized';
+    return ((catTraded.get(c) ?? 0) + 10 * globalRate) / ((catTotal.get(c) ?? 0) + 10);
+  };
+  const uniFeatFull = universe.map((p, i) => oddsFeatureValues(p, uniAge[i]!, catRateFull(p)));
+  const uniFeatLoo = universe.map((p, i) => {
+    const c = p.category ?? 'Uncategorized';
+    const gLoo = (uniY.reduce((a, b) => a + b, 0) - uniY[i]!) / Math.max(universe.length - 1, 1);
+    const rate = ((catTraded.get(c) ?? 0) - uniY[i]! + 10 * gLoo) / ((catTotal.get(c) ?? 0) - 1 + 10);
+    return oddsFeatureValues(p, uniAge[i]!, rate);
+  });
+  interface OddsEval { brier: number; auc: number; preds: number[] }
+  const evalOddsLoo = (terms: number[]): OddsEval => {
+    const xFull = uniFeatFull.map((f) => designRow(terms, f));
+    const warm = fitLogisticIrls(xFull, uniY);
+    const preds = universe.map((_, i) => {
+      const xtr: number[][] = [];
+      const ytr: number[] = [];
+      for (let j = 0; j < universe.length; j++) {
+        if (j === i) continue;
+        xtr.push(designRow(terms, uniFeatLoo[j]!));
+        ytr.push(uniY[j]!);
+      }
+      const w = fitLogisticIrls(xtr, ytr, warm);
+      return logisticProb(w, designRow(terms, uniFeatLoo[i]!));
     });
+    return { brier: brierOf(preds, uniY), auc: aucOf(preds, uniY.map((y) => y === 1)).auc, preds };
+  };
+  // Backward selection: drop a term only when doing so improves the
+  // leave-one-out Brier score by more than 0.0005. What survives is
+  // the odds model; the ablation prices every kept term.
+  let oddsTerms = ODDS_TERMS.map((_, i) => i);
+  let oddsEval = evalOddsLoo(oddsTerms);
+  for (;;) {
+    let bestDrop = -1;
+    let bestEval: OddsEval | null = null;
+    for (const t of oddsTerms) {
+      const rest = oddsTerms.filter((x) => x !== t);
+      const ev = evalOddsLoo(rest);
+      if (bestEval === null || ev.brier < bestEval.brier) {
+        bestEval = ev;
+        bestDrop = t;
+      }
+    }
+    if (bestEval !== null && bestEval.brier < oddsEval.brier - 0.0005) {
+      oddsTerms = oddsTerms.filter((x) => x !== bestDrop);
+      oddsEval = bestEval;
+    } else break;
   }
-
-  // Peer-odds model: relative log TVL is measured against the
-  // category's labelled peers (global median when the category has
-  // none), the label is a ratio at or above the category median.
-  const globalLogTvlMedian = median(labelled.map((q) => q.logTvl).sort((x, y) => x - y));
-  const globalRatioMedian = median(labelled.map((q) => q.ratio).sort((x, y) => x - y));
-  const relLogTvlOf = (p: Protocol): number => {
-    const peers = labelled.filter((q) => (q.p.category ?? 'Uncategorized') === (p.category ?? 'Uncategorized'));
-    const base = peers.length > 0 ? median(peers.map((q) => q.logTvl).sort((x, y) => x - y)) : globalLogTvlMedian;
-    return Math.log(Math.max(p.tvl_usd, 1)) - base;
-  };
-  const oddsLabelOf = (q: LabelledPeer): boolean => {
-    const peers = labelled.filter((x) => (x.p.category ?? 'Uncategorized') === (q.p.category ?? 'Uncategorized'));
-    const med =
-      peers.length >= 3 ? median(peers.map((x) => x.ratio).sort((x, y) => x - y)) : globalRatioMedian;
-    return q.ratio >= med;
-  };
+  const oddsW = fitLogisticIrls(uniFeatFull.map((f) => designRow(oddsTerms, f)), uniY);
+  const oddsCoef: number[] = [round4(oddsW[0]!), ...ODDS_TERMS.map((_, t) => {
+    const at = oddsTerms.indexOf(t);
+    return at < 0 ? 0 : round4(oddsW[at + 1]!);
+  })];
+  const oddsAblation: [number, number, number][] = oddsTerms.map((t) => {
+    const ev = evalOddsLoo(oddsTerms.filter((x) => x !== t));
+    return [t, round4(ev.brier), round4(ev.auc)];
+  });
+  const oddsLoo = oddsEval.preds;
+  const oddsOf = (p: Protocol, ageDays: number | null): number =>
+    logisticProb(oddsW, designRow(oddsTerms, oddsFeatureValues(p, ageDays, catRateFull(p))));
   const peerTvlPctOf = (p: Protocol): number => {
     const peers = labelled.filter((q) => (q.p.category ?? 'Uncategorized') === (p.category ?? 'Uncategorized'));
     const pool = peers.length > 0 ? peers : labelled;
     const below = pool.filter((q) => q.p.tvl_usd < p.tvl_usd).length;
     return round4(below / pool.length);
   };
-  const oddsX = labelled.map((q) => oddsFeatures(q.p, q.ageDays, relLogTvlOf(q.p)));
-  const oddsY = labelled.map((q) => (oddsLabelOf(q) ? 1 : 0));
-  const oddsW = fitLogistic(oddsX, oddsY);
 
   interface Scored {
     p: Protocol;
+    launch: number;
+    odds: number;
     implied: number;
     ageDays: number | null;
     stat: CategoryStat;
@@ -1253,30 +1434,28 @@ export function buildRadar(snap: Snapshot): Radar {
     age: number;
     chain: number;
     damp: number;
-    prod: number;
     sizeBase: number;
     offset: number;
-    odds: number;
   }
-  const scoreWith = (f: SizeCurveFit, p: Protocol, ageDays: number | null): number => {
+  const launchWith = (f: SizeCurveFit, p: Protocol, ageDays: number | null): number => {
     const base = sizeCurveBase(f, p.tvl_usd) * categoryOffset(f, p.category ?? 'Uncategorized');
     const [mom, age, chain] = weighted(momentumAdj(p.change_7d), ageAdj(ageDays), chainAdj(p.chains.length));
     return base * mom * age * chain;
   };
+  const impliedWith = (f: SizeCurveFit, w: number[], p: Protocol, ageDays: number | null): number =>
+    launchWith(f, p, ageDays) *
+    logisticProb(w, designRow(oddsTerms, oddsFeatureValues(p, ageDays, catRateFull(p))));
   const scored: Scored[] = genuine.map((p) => {
     const stat = statByCategory.get(p.category ?? 'Uncategorized')!;
     const ageDays = ageOf(p);
     const [mom, age, chain] = weighted(momentumAdj(p.change_7d), ageAdj(ageDays), chainAdj(p.chains.length));
-    const prod = 1; // board holds genuine pre-token protocols only
     const sizeBase = sizeCurveBase(fit, p.tvl_usd);
     const offset = categoryOffset(fit, p.category ?? 'Uncategorized');
-    // Size-curve factor against a flat multiple, normalized so $100M
-    // of TVL reads 1.000: below it the curve lifts small protocols,
-    // above it the curve holds mega-TVL protocols back.
     const damp = Math.pow(Math.max(p.tvl_usd, 1) / 100_000_000, fit.b - 1);
-    const implied = Math.max(1, Math.round(sizeBase * offset * mom * age * chain));
-    const odds = logisticProb(oddsW, oddsFeatures(p, ageDays, relLogTvlOf(p)));
-    return { p, implied, ageDays, stat, mom, age, chain, damp, prod, sizeBase, offset, odds };
+    const launch = sizeBase * offset * mom * age * chain;
+    const odds = oddsOf(p, ageDays);
+    const implied = Math.max(1, Math.round(launch * odds));
+    return { p, launch, odds, implied, ageDays, stat, mom, age, chain, damp, sizeBase, offset };
   });
   scored.sort((a, b) => b.implied - a.implied || bySlug(a.p, b.p));
 
@@ -1287,64 +1466,66 @@ export function buildRadar(snap: Snapshot): Radar {
     if (value >= previous) value = previous - 1; // epsilon decrement on ties
     if (value < 1) value = 1;
     previous = value;
-    const plan = farmPlan(s.p, s.ageDays, watch.has(s.p.slug));
-    const launch = launchByCategory.get(s.p.category ?? 'Uncategorized')!;
-    const evLo = Math.round((launch.rate * value * 0.05) / 50000);
-    const evHi = Math.round((launch.rate * value * 0.05) / 1000);
-    const beFarmers = Math.max(1, Math.round((launch.rate * value * 0.05) / Math.max(plan.budget, 1)));
+    const plan = farmPlan(s.p, s.ageDays, watch.has(s.p.slug), s.odds);
+    const catName = s.p.category ?? 'Uncategorized';
+    const cTraded = catTraded.get(catName) ?? 0;
+    const cTotal = catTotal.get(catName) ?? 0;
+    const catRate = cTotal > 0 ? cTraded / cTotal : globalRate;
+    const evLo = Math.round((value * 0.05) / 50000);
+    const evHi = Math.round((value * 0.05) / 1000);
+    const beFarmers = Math.max(1, Math.round((value * 0.05) / Math.max(plan.budget, 1)));
     const money = (n: number): string => '$' + String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
     const evStep =
-      `expected-value check before week 3: ${launch.traded} of ${launch.total} ${s.p.category ?? 'Uncategorized'} protocols in this snapshot already record a token (${Math.round(launch.rate * 100)}% after shrinkage); weighting a 5% farmer pool of ${money(value * 0.05)} by that rate pays about ${money(evLo)}-${money(evHi)} per farmer across 50,000-1,000 farmers against the ${money(plan.budget)} cap, so the plan breaks even while farmers stay under ${String(beFarmers).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}; recheck the rate after 2 weeks and stop adding capital if it halves`;
+      `expected-value check before week 3: launch odds ${Math.round(s.odds * 100)}% (${cTraded} of ${cTotal} ${catName} protocols in the non-product universe record a token); the implied ${money(value)} already weights the ${money(Math.round(s.launch))} launch value by those odds, so a 5% farmer pool pays about ${money(evLo)}-${money(evHi)} per farmer across 50,000-1,000 farmers against the ${money(plan.budget)} cap and breaks even while farmers stay under ${String(beFarmers).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}; stop adding capital if the protocol reports a token delay or TVL halves`;
     rows.push({
       slug: s.p.slug,
       name: s.p.name,
       rank: i + 1,
       implied_value_usd: value,
       farm_steps: [...plan.steps, evStep],
-      category: s.p.category ?? 'Uncategorized',
+      category: catName,
       chains: s.p.chains.slice(),
       tvl_usd: s.p.tvl_usd,
       change_7d: s.p.change_7d,
       age_days: s.ageDays,
       listed_at: s.p.listed_at,
       watchlist: watch.has(s.p.slug),
-      multiple: round4((s.sizeBase * s.offset) / Math.max(s.p.tvl_usd, 1)),
+      multiple: round4(s.launch / Math.max(s.p.tvl_usd, 1)),
       category_median: s.stat.median,
       comp_count: s.stat.comp_count,
       momentum_adj: round4(s.mom),
       age_adj: round4(s.age),
       chain_adj: round4(s.chain),
       tvl_dampening: round4(s.damp),
-      product_adj: s.prod,
-      traded_product: s.prod < 1,
+      product_adj: 1,
+      traded_product: false,
       plan_weeks: plan.weeks,
       plan_budget_usd: plan.budget,
       plan_weekly_minutes: plan.weeklyMinutes,
       plan_risk: plan.mainRisk,
       size_curve_usd: Math.round(s.sizeBase),
       cat_offset: round4(s.offset),
-      // Display guard: the logistic probability is never exactly 0 or
-      // 1, so keep the rounded value inside (0, 1).
-      peer_odds: clamp(round4(s.odds), 0.001, 0.999),
+      launch_value_usd: Math.round(s.launch),
+      launch_odds: clamp(round4(s.odds), 0.001, 0.999),
+      cat_traded: cTraded,
+      cat_total: cTotal,
       rank_p10: null,
       rank_p90: null,
       top10_freq: null,
-      // Pro-rata scenario arithmetic: a pool of 5% of the implied
-      // value shared equally among N farmers. Breakeven is the N at
-      // which one farmer's share equals this plan's budget cap.
       breakeven_farmers: beFarmers,
       ev_10k_usd: Math.round((value * 0.05) / 10000),
       peer_tvl_pct: peerTvlPctOf(s.p),
-      ev_rate: launch.rate,
+      ev_rate: round4(catRate),
       ev_lo_usd: evLo,
       ev_hi_usd: evHi,
       data_flags: (s.p.change_7d === null ? 1 : 0) | (s.p.listed_at === null ? 2 : 0) | (s.p.category === null ? 4 : 0),
     });
   });
 
-  // Bootstrap rank ranges: resample the labelled peers with
-  // replacement, refit the size curve, and re-rank the whole board.
-  // The head of the board gets a rank range instead of a false point
+  // Bootstrap rank ranges: resample the labelled peers (launch
+  // refit) and the odds universe (odds refit) with replacement,
+  // recompute implied values, and re-rank the whole board. The head
+  // of the board gets a rank range instead of a false point
   // estimate. Seeded LCG, fixed run count: deterministic.
   const BOOT_RUNS = 240;
   const bootTop = rows.slice(0, 40);
@@ -1353,12 +1534,21 @@ export function buildRadar(snap: Snapshot): Radar {
   {
     const rand = lcg(0x9e3779b9);
     const n = labelled.length;
+    const m = universe.length;
     for (let run = 0; run < BOOT_RUNS; run++) {
       const sample: LabelledPeer[] = [];
       for (let i = 0; i < n; i++) sample.push(labelled[Math.floor(rand() * n)]!);
       const refit = fitSizeCurve(sample, chosenCombo.shrink);
+      const ux: number[][] = [];
+      const uy: number[] = [];
+      for (let i = 0; i < m; i++) {
+        const j = Math.floor(rand() * m);
+        ux.push(designRow(oddsTerms, uniFeatFull[j]!));
+        uy.push(uniY[j]!);
+      }
+      const refitW = fitLogisticIrls(ux, uy, oddsW);
       const rescored = scored
-        .map((s) => ({ slug: s.p.slug, value: scoreWith(refit, s.p, s.ageDays) }))
+        .map((s) => ({ slug: s.p.slug, value: impliedWith(refit, refitW, s.p, s.ageDays) }))
         .sort((x, y) => y.value - x.value || (x.slug < y.slug ? -1 : 1));
       rescored.forEach((r, i) => {
         const list = bootSamples.get(r.slug);
@@ -1426,25 +1616,34 @@ export function buildRadar(snap: Snapshot): Radar {
   }
   const health: ModelHealth = {
     implied: impliedDist,
+    launch: distribution(rows.map((r) => r.launch_value_usd)),
     traded_mcap: tradedDist,
     bands,
     above_traded_p75: aboveTradedP75,
     within_traded_iqr: withinTradedIqr,
   };
 
-  // Leave-one-out backtest on the labelled peers: every peer is
-  // predicted by a model fitted without it. Three models race on the
-  // same protocol: the tuned size curve (Huber fit + grid-searched
-  // shrink and adjustment weights), the category-median multiple
-  // with the same adjustments and dampening, and a TVL-only global
-  // median. The tuned predictions reuse the grid search's
-  // leave-one-out bases at the chosen shrink.
+  // Leave-one-out backtest of launch value on the labelled peers:
+  // every peer is predicted by a model fitted without it. Four models
+  // race on the same protocol: v8 launch (chosen combo), the v7 model
+  // (shrink 20, weights 0.5/0.5/0.5), the flat category-median
+  // multiple, and a TVL-only global median. Launch value is the
+  // quantity traded peers can validate — their market cap is a
+  // launch value that happened; implied value multiplies it by odds.
   const actual = labelled.map((q) => q.p.mcap_usd!);
-  const chosenBase = looBase.get(chosenCombo.shrink)!;
-  const predModel: number[] = labelled.map((q, i) => {
-    const [mom, age, chain] = weighted(momentumAdj(q.p.change_7d), ageAdj(q.ageDays), chainAdj(q.p.chains.length));
-    return chosenBase[i]! * mom * age * chain;
-  });
+  const predOf = (cfg: { shrink: number; wm: number; wa: number; wc: number }): number[] => {
+    const base = looBase.get(cfg.shrink)!;
+    return labelled.map((q, i) => {
+      const [mom, age, chain] = [
+        Math.pow(momentumAdj(q.p.change_7d), cfg.wm),
+        Math.pow(ageAdj(q.ageDays), cfg.wa),
+        Math.pow(chainAdj(q.p.chains.length), cfg.wc),
+      ];
+      return base[i]! * mom * age * chain;
+    });
+  };
+  const predLaunch = predOf(chosenCombo);
+  const predV7 = predOf(V7_COMBO);
   const predCat: number[] = [];
   const predTvl: number[] = [];
   const catMultipleExcl = (q: LabelledPeer): number => {
@@ -1466,30 +1665,26 @@ export function buildRadar(snap: Snapshot): Radar {
     const restRatios = rest.map((x) => clamp(x.ratio, 0.02, 10)).sort((x, y) => x - y);
     predTvl.push(q.p.tvl_usd * clamp(median(restRatios), 0.1, 4));
   }
-  const auc100 = aucOf(predModel, actual.map((m) => m >= 100_000_000));
-  // Calibration quintiles: peers grouped by tuned predicted value.
-  const byPred = labelled.map((_, i) => i).sort((x, y) => predModel[x]! - predModel[y]!);
+  const maeOf = (pred: number[]): number =>
+    round4(pred.reduce((acc, p, i) => acc + Math.abs(Math.log(p / actual[i]!)), 0) / pred.length);
+  const auc100 = aucOf(predLaunch, actual.map((m) => m >= 100_000_000));
+  const byPred = labelled.map((_, i) => i).sort((x, y) => predLaunch[x]! - predLaunch[y]!);
   const calib: [number, number, number][] = [];
   for (let k = 0; k < 5; k++) {
     const chunk = byPred.slice(Math.floor((k * byPred.length) / 5), Math.floor(((k + 1) * byPred.length) / 5));
     calib.push([
       chunk.length,
-      Math.round(median(chunk.map((i) => predModel[i]!).sort((x, y) => x - y))),
+      Math.round(median(chunk.map((i) => predLaunch[i]!).sort((x, y) => x - y))),
       Math.round(median(chunk.map((i) => actual[i]!).sort((x, y) => x - y))),
     ]);
   }
-  // Percentile calibration: deciles by predicted value against the
-  // percentile the actual market cap truly holds among peers. A
-  // calibrated model keeps median actual percentile near the
-  // predicted one; the 80% residual band (10th-90th percentile of
-  // log(actual/pred)) says how wide honest error bars run.
   const actualOrder = labelled.map((_, i) => i).sort((x, y) => actual[x]! - actual[y]!);
   const actualPct = new Array<number>(labelled.length);
   actualOrder.forEach((idx, rank) => { actualPct[idx] = rank / Math.max(labelled.length - 1, 1); });
-  const logResid = predModel.map((p, i) => Math.log(actual[i]! / p)).sort((x, y) => x - y);
+  const logResid = predLaunch.map((p, i) => Math.log(actual[i]! / p)).sort((x, y) => x - y);
   const bandLoF = Math.exp(logResid[Math.floor((logResid.length - 1) * 0.1)]!);
   const bandHiF = Math.exp(logResid[Math.ceil((logResid.length - 1) * 0.9)]!);
-  const inBand = (i: number): boolean => actual[i]! >= predModel[i]! * bandLoF && actual[i]! <= predModel[i]! * bandHiF;
+  const inBand = (i: number): boolean => actual[i]! >= predLaunch[i]! * bandLoF && actual[i]! <= predLaunch[i]! * bandHiF;
   const pctCalib: [number, number, number, number, number, number][] = [];
   for (let k = 0; k < 10; k++) {
     const chunk = byPred.slice(Math.floor((k * byPred.length) / 10), Math.floor(((k + 1) * byPred.length) / 10));
@@ -1509,26 +1704,15 @@ export function buildRadar(snap: Snapshot): Radar {
     const top = labelled.map((_, i) => i).sort((x, y) => pred[y]! - pred[x]!).slice(0, 20);
     return round4(top.filter((i) => top20Actual.has(i)).length / 20);
   };
-  // Peer-odds leave-one-out: refit the logistic model without each
-  // peer, then score it; quartiles compare predicted chance with the
-  // rate that actually landed above its category median.
-  const oddsLoo: number[] = [];
-  for (let i = 0; i < labelled.length; i++) {
-    const w = fitLogistic(
-      oddsX.filter((_, j) => j !== i),
-      oddsY.filter((_, j) => j !== i),
-    );
-    oddsLoo.push(logisticProb(w, oddsX[i]!));
-  }
-  const oddsAuc = aucOf(oddsLoo, oddsY.map((y) => y === 1));
-  const byOdds = labelled.map((_, i) => i).sort((x, y) => oddsLoo[x]! - oddsLoo[y]!);
+  // Odds calibration quartiles from the leave-one-out odds.
+  const byOdds = universe.map((_, i) => i).sort((x, y) => oddsLoo[x]! - oddsLoo[y]!);
   const oddsCalib: [number, number, number][] = [];
   for (let k = 0; k < 4; k++) {
     const chunk = byOdds.slice(Math.floor((k * byOdds.length) / 4), Math.floor(((k + 1) * byOdds.length) / 4));
     oddsCalib.push([
       chunk.length,
-      round4(chunk.reduce((s, i) => s + oddsLoo[i]!, 0) / chunk.length),
-      round4(chunk.reduce((s, i) => s + oddsY[i]!, 0) / chunk.length),
+      round4(chunk.reduce((acc, i) => acc + oddsLoo[i]!, 0) / chunk.length),
+      round4(chunk.reduce((acc, i) => acc + uniY[i]!, 0) / chunk.length),
     ]);
   }
   const evidence: Evidence = {
@@ -1536,25 +1720,36 @@ export function buildRadar(snap: Snapshot): Radar {
     slope_b: round4(fit.b),
     intercept_a: round4(fit.a),
     doubling: round4(Math.pow(2, fit.b)),
-    tuned: backtestLine(predModel, actual),
+    launch: backtestLine(predLaunch, actual),
+    launch_v7: backtestLine(predV7, actual),
+    launch_mae: maeOf(predLaunch),
+    launch_v7_mae: maeOf(predV7),
     grid,
+    twofold,
     cat_median: backtestLine(predCat, actual),
     tvl_only: backtestLine(predTvl, actual),
     auc_100m: round4(auc100.auc),
     auc_100m_pos: auc100.pos,
     auc_100m_neg: auc100.neg,
-    odds_auc: round4(oddsAuc.auc),
-    odds_pos: oddsAuc.pos,
-    odds_neg: oddsAuc.neg,
+    odds: {
+      n: universe.length,
+      pos: uniY.reduce((a, b) => a + b, 0),
+      auc: round4(oddsEval.auc),
+      brier: round4(oddsEval.brier),
+      base_brier: round4(brierOf(universe.map(() => globalRate), uniY)),
+      terms: oddsTerms,
+      coef: oddsCoef,
+      ablation: oddsAblation,
+      calib: oddsCalib,
+    },
     calib,
-    odds_calib: oddsCalib,
     bootstrap_runs: BOOT_RUNS,
     boot_top10_stable: rows.slice(0, 10).filter((r) => (r.top10_freq ?? 0) >= 0.5).length,
     pct_calib: pctCalib,
     band_lo: round4(bandLoF),
     band_hi: round4(bandHiF),
     band_coverage: bandCoverage,
-    top_hit: [hitAt20(predModel), hitAt20(predCat), hitAt20(predTvl)],
+    top_hit: [hitAt20(predLaunch), hitAt20(predV7), hitAt20(predCat), hitAt20(predTvl)],
   };
 
   return {
@@ -1668,7 +1863,7 @@ export function dataScript(radar: Radar): string {
     r.plan_risk,
     r.size_curve_usd,
     r.cat_offset,
-    r.peer_odds,
+    r.launch_odds,
     r.rank_p10,
     r.rank_p90,
     r.top10_freq,
@@ -1679,6 +1874,9 @@ export function dataScript(radar: Radar): string {
     r.ev_lo_usd,
     r.ev_hi_usd,
     r.data_flags,
+    r.launch_value_usd,
+    r.cat_traded,
+    r.cat_total,
   ]);
   const live = radar.live_top.map((l) => [l.name, l.symbol, catIdx.get(l.category)!, l.tvl_usd, l.mcap_usd, l.ratio]);
   const liveCat: Record<string, unknown[]> = {};
@@ -1721,49 +1919,57 @@ export function dataScript(radar: Radar): string {
     liveCat,
     // Model health: [implied dist, traded mcap dist, value bands,
     //   rows above traded p75, rows inside traded middle half]
-    health: [distArr(h.implied), distArr(h.traded_mcap), h.bands, h.above_traded_p75, h.within_traded_iqr],
+    health: [distArr(h.implied), distArr(h.traded_mcap), h.bands, h.above_traded_p75, h.within_traded_iqr, distArr(h.launch)],
     evidence: (() => {
       const e = radar.evidence;
       const line = (l: BacktestLine): number[] => [l.med_abs_log, l.within2_pct, l.within3_pct, l.spearman];
+      // [labelled, slope, intercept, doubling, launchLine, v7Line,
+      //  catLine, tvlLine, launchMae, v7Mae, auc100, aucPos, aucNeg,
+      //  odds[n,pos,auc,brier,baseBrier,terms,coef,ablation,calib],
+      //  calib, pctCalib, bandLo, bandHi, bandCoverage,
+      //  topHit[launch,v7,cat,tvl],
+      //  grid[combos,shrink,wm,wa,wc,maeChosen,maeV7,w2Chosen,w2V7,
+      //       top20Chosen,top20V7,top5,ablation],
+      //  twofold[mae8,w28,mae7,w27], bootstrapRuns, bootTop10Stable]
       return [
         e.labelled,
         e.slope_b,
         e.intercept_a,
         e.doubling,
-        line(e.tuned),
+        line(e.launch),
+        line(e.launch_v7),
         line(e.cat_median),
         line(e.tvl_only),
+        e.launch_mae,
+        e.launch_v7_mae,
         e.auc_100m,
         e.auc_100m_pos,
         e.auc_100m_neg,
-        e.odds_auc,
-        e.odds_pos,
-        e.odds_neg,
+        [e.odds.n, e.odds.pos, e.odds.auc, e.odds.brier, e.odds.base_brier, e.odds.terms, e.odds.coef, e.odds.ablation, e.odds.calib],
         e.calib,
-        e.odds_calib,
-        e.bootstrap_runs,
-        e.boot_top10_stable,
         e.pct_calib,
         e.band_lo,
         e.band_hi,
         e.band_coverage,
         e.top_hit,
-        // grid search: [combos, chosen shrink, w_mom, w_age, w_chain,
-        //   kept_default, mae_default, mae_chosen, top20_default,
-        //   top20_chosen, top-5 combo rows]
         [
           e.grid.combos,
           e.grid.chosen[0],
           e.grid.chosen[1],
           e.grid.chosen[2],
           e.grid.chosen[3],
-          e.grid.kept_default ? 1 : 0,
-          e.grid.mae_default,
           e.grid.mae_chosen,
-          e.grid.top20_default,
+          e.grid.mae_v7,
+          e.grid.within2_chosen,
+          e.grid.within2_v7,
           e.grid.top20_chosen,
+          e.grid.top20_v7,
           e.grid.top,
+          e.grid.ablation,
         ],
+        e.twofold,
+        e.bootstrap_runs,
+        e.boot_top10_stable,
       ];
     })(),
   };

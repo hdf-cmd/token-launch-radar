@@ -31,19 +31,19 @@
 
 <section class="panel method" id="method">
   <h2>How the value is derived</h2>
-  <p class="formula">implied value = size curve(TVL) &times; category offset &times; momentum &times; age &times; chain breadth</p>
+  <p class="formula">implied value = launch value &times; launch odds &nbsp;·&nbsp; launch value = size curve(TVL) &times; category offset &times; momentum</p>
   <div class="method-grid">
     <div>
-      <h3>Huber size curve</h3>
-      <p>Fit log(market cap) against log(TVL) over traded peers with Huber regression, which downweights extreme caps. The slope is well under 1: doubling TVL multiplies value by less than 2, so a flat multiple overvalues mega-TVL protocols and undervalues small ones. The backtest above races the two, leave-one-out.</p>
+      <h3>Launch value</h3>
+      <p>What the token would be worth if it launched: a Huber size curve of log(market cap) on log(TVL) over traded peers, shifted by each category's shrunk median residual. The slope is well under 1, so a flat multiple overvalues mega-TVL protocols. Offset shrink and adjustment weights are chosen leave-one-out; terms that do not improve held-out error are dropped and priced in the ablation table above.</p>
     </div>
     <div>
-      <h3>Category offset &amp; adjustments</h3>
-      <p>Each category shifts the curve by its traded peers' median log residual, shrunk toward 1x by peer count. Momentum follows the 7-day TVL change (tanh curve); age rewards time tracked with no token recorded; chains add breadth. Shrink and weights come from the grid search above. No name is hardcoded.</p>
+      <h3>Launch odds</h3>
+      <p>The chance a protocol like this records a token, from a ridge logistic model on the non-product universe: log TVL, tracked age, 7-day momentum, the category's token-record rate, and whether the listing date is unreported. Terms survive only if dropping them worsens leave-one-out Brier score. Odds are a cross-sectional base rate, not a timed forecast: the snapshot has no launch timeline.</p>
     </div>
     <div>
-      <h3>Who is ranked, and the odds</h3>
-      <p>The board ranks only genuine pre-token protocols: records no token and is not a wrapped, staked, bridged or exchange product of a traded token (the watchlist's exclusion rule without its $50M floor). Traded protocols fit the curve and appear as comparables, never ranked; traded-token products are excluded outright, not discounted — the accounting above adds up to the whole snapshot. &ldquo;Records no token&rdquo; is the snapshot's record, not proof none exists.</p>
+      <h3>Who is ranked</h3>
+      <p>Only genuine pre-token protocols: records no token and is not a wrapped, staked, bridged or exchange product of a traded token (the watchlist's exclusion rule without its $50M floor). Traded protocols fit the models and appear as comparables, never ranked; traded-token products are excluded outright — the accounting above adds up to the whole snapshot. &ldquo;Records no token&rdquo; is the snapshot's record, not proof none exists. No name is hardcoded anywhere.</p>
     </div>
   </div>
   <div id="method-extra"></div>
@@ -53,7 +53,7 @@
 <section class="panel live" id="live"></section>
 
 <footer class="foot">
-  <p>Data: DefiLlama snapshot frozen at the as-of date above; every figure is computed from it alone. Farm plans are research checklists, not financial advice: capital sized to the TVL band, every step costed, ending with numeric exit triggers and an EV check. Click a protocol for its breakdown; tick two boxes to compare; export as CSV. Keys: / search, Esc board.</p>
+  <p>Data: DefiLlama snapshot frozen at the as-of date above; every figure is computed from it alone. Farm plans are research checklists, not financial advice. Click a protocol for its breakdown; tick two boxes to compare; export as CSV. Keys: / search, Esc board.</p>
 </footer>
 
 <script src="zdata.js"></script>

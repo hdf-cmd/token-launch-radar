@@ -90,7 +90,7 @@ writeFileSync(
 );
 
 process.stdout.write(
-  `token radar: scanned ${radar.scanned} protocols (${radar.pre_token} pre-token, ${radar.trading_count} already trading), ` +
-    `ranked ${radar.rows.length} pre-token rows, watchlist ${radar.watchlist_covered}/${radar.watchlist_total}\n` +
+  `token radar: scanned ${radar.scanned} protocols (${radar.trading_count} already trading, ${radar.accounting.products} traded-token products excluded), ` +
+    `ranked ${radar.rows.length} genuine pre-token rows, watchlist ${radar.watchlist_covered}/${radar.watchlist_total}\n` +
     `token radar: wrote board.json, dashboard/ (${dashFiles.length} files incl. zdata.js), screenshots/ (${shots.length} images), dossier.json into ${outDir}\n`,
 );

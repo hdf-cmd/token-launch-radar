@@ -1,18 +1,7 @@
-// Token Launch Radar dashboard v7. Plain DOM, no network: every figure
+// Token Launch Radar dashboard. Plain DOM, no network: every figure
 // comes from RADAR_DATA (zdata.js, written by main.ts).
 // Routes: #/ board, #/p/<slug> detail, #/compare?a=<slug>&b=<slug>.
-// Rows: [rank, slug, name, catIdx, chainIdx[], tvl, change7d, ageDays,
-//  implied, multiple, momentumAdj, ageAdj, chainAdj, sizeFactor, compCount,
-//  watchlistFlag, listedAt, productAdj, farmSteps[], planWeeks, planBudgetUsd,
-//  planWeeklyMinutes, planRisk, sizeCurveUsd, catOffset, peerOdds, rankP10,
-//  rankP90, top10Freq, breakevenFarmers, ev10kUsd, peerTvlPct, evRate,
-//  evLoUsd, evHiUsd, dataFlags]
-// Evidence: [labelled, slopeB, interceptA, doubling, tunedLine, catLine,
-//  tvlLine, auc100m, aucPos, aucNeg, oddsAuc, oddsPos, oddsNeg, calib,
-//  oddsCalib, bootstrapRuns, bootTop10Stable, pctCalib, bandLo, bandHi,
-//  bandCoverage, topHit[tuned, cat, tvl], grid[combos, shrink, wMom,
-//  wAge, wChain, keptDefault, maeDefault, maeChosen, top20Default,
-//  top20Chosen, top5Rows]]
+// Row/evidence array layouts are documented in lib/model.ts dataScript.
 (function () {
  'use strict';
  var D = window.RADAR_DATA;
@@ -74,18 +63,29 @@
  var topCat = D.cats.slice().sort(function (a, b) { return b[3] - a[3]; })[0];
  el('stats').innerHTML = [
   [cm(D.scanned), 'protocols scanned', 'every protocol at or above $5M TVL'],
-  [cm(D.pre), 'pre-token ranked', 'every protocol recording no token'],
+  [cm(D.pre), 'genuine pre-token ranked', 'no token recorded, not a traded-token product'],
   [D.wl[0] + ' / ' + D.wl[1], 'watchlist covered', 'all 40 house-watchlist protocols'],
   [us(D.rows[0][8]), 'top implied value', esc(D.rows[0][2]) + ' leads the board'],
  ].map(function (s) {
   return '<div class="stat"><div class="n">' + s[0] + '</div><div class="l">' + s[1] + '</div><div class="d">' + s[2] + '</div></div>';
  }).join('');
+ (function () {
+  var A = D.acct;
+  el('accounting').innerHTML =
+   '<div class="ec-head"><h2>Universe accounting: every protocol counted once</h2><span class="ec-tag">snapshot rule, no floor</span></div>' +
+   '<div class="acct-flow">' +
+   '<span class="acct-n"><b>' + cm(A[0]) + '</b> scanned</span><span class="acct-op">=</span>' +
+   '<span class="acct-n"><b>' + cm(A[7]) + '</b> ranked (genuine pre-token)</span><span class="acct-op">+</span>' +
+   '<span class="acct-n"><b>' + cm(A[1]) + '</b> already trading (comparables)</span><span class="acct-op">+</span>' +
+   '<span class="acct-n"><b>' + cm(A[2]) + '</b> traded-token products excluded</span></div>' +
+   '<p class="note">Excluded products: ' + cm(A[3]) + ' in product categories (Bridge, Canonical Bridge, Liquid Staking, Liquid Restaking, Restaked BTC, CEX), ' + cm(A[4]) + ' version-marked names, ' + cm(A[5]) + ' wrapped/staked names, ' + cm(A[6]) + ' exchange-named. A discounted board still let exchanges into its top 50; this board excludes them. The 40-protocol watchlist sits inside the ranked ' + cm(A[7]) + '.</p>';
+ })();
  var E = D.evidence;
  (function () {
   var chips = [
    ['Huber size curve', 'log mcap on log TVL over ' + E[0] + ' traded peers; slope b = ' + E[1].toFixed(2) + ', so doubling TVL multiplies value ×' + E[3].toFixed(2) + ', not ×2'],
    ['Offset & adjustments', 'category offset = median log residual of traded peers, shrunk n/(n+' + G[1] + '); momentum ' + ((Math.pow(0.85, G[2]) - 1) * 100).toFixed(1) + '%..+' + ((Math.pow(1.25, G[2]) - 1) * 100).toFixed(1) + '%, age up to +' + ((Math.pow(1.12, G[3]) - 1) * 100).toFixed(1) + '%, chains +' + ((Math.pow(1.015, G[4]) - 1) * 100).toFixed(1) + '% each — shrink and weights grid-searched leave-one-out, table below'],
-   ['Odds, ranges, separation', 'peer odds = chance of beating the category median ratio; bootstrap ranges on the top 40; ' + cm(D.trading) + ' traded fit only, ' + cm(D.pre) + ' pre-token ranked, traded-token products ×0.08'],
+   ['Odds, ranges, separation', 'peer odds = chance of beating the category median ratio; bootstrap ranges on the top 40; ' + cm(D.trading) + ' traded fit only, ' + cm(D.acct[2]) + ' products excluded, ' + cm(D.pre) + ' genuine ranked'],
   ];
   el('model-strip').innerHTML =
    '<div class="ms-head"><span class="ms-title">The model, on one line</span>' +
@@ -114,7 +114,7 @@
   el('evidence-cover').innerHTML =
    '<div class="ec-head"><h2>Evidence first: does this model predict traded tokens?</h2>' +
    '<span class="ec-tag">LOO backtest · n = ' + E[0] + '</span></div>' +
-   '<p class="lede">No launch outcomes exist in the snapshot, so the model is tested where outcomes do: each of the ' + E[0] + ' traded protocols with a market cap is predicted by a model fitted <b>without it</b>, and the size curve beats the flat multiple on every error measure. Caveat: the top quintile\'s median prediction (' + us(topCal[1]) + ') runs ' + (topCal[1] / topCal[2]).toFixed(1) + '× its median outcome (' + us(topCal[2]) + ') — read top values with that haircut.</p>' +
+   '<p class="lede">No launch outcomes exist in the snapshot, so the model is tested where outcomes do: each of the ' + E[0] + ' traded protocols with a market cap is predicted by a model fitted <b>without it</b>, Caveat: the top quintile\'s median prediction (' + us(topCal[1]) + ') runs ' + (topCal[1] / topCal[2]).toFixed(1) + '× its median outcome (' + us(topCal[2]) + ') — read top values with that haircut.</p>' +
    '<div class="ec-grid">' + cards.map(function (c) {
     return '<div class="ec-card"><div class="n">' + c[0] + '</div><div class="l">' + c[1] + '</div><div class="d">' + c[2] + '</div></div>';
    }).join('') + '</div>';
@@ -150,15 +150,15 @@
   if (isProd(r1)) eq.push(r1[17].toFixed(2) + 'x');
   el('health').innerHTML =
    '<h2>Backtest evidence</h2>' +
-   '<p class="lede">Leave-one-out on the ' + E[0] + ' traded peers. Median log error ' + E[4][0].toFixed(2) + ' is the typical factor miss; the curve cuts it from the flat multiple\'s ' + E[5][0].toFixed(2) + '. Ordering is close across models — the curve\'s win is the <b>level</b> the board ranks by.</p>' +
+   '<p class="lede">Leave-one-out on the ' + E[0] + ' traded peers. Median log error ' + E[4][0].toFixed(2) + ' vs the flat multiple\'s ' + E[5][0].toFixed(2) + '. Ordering is close across models — the curve\'s win is the <b>level</b> the board ranks by.</p>' +
    '<table><thead><tr><th>Model (leave-one-out)</th>' + nh('Median log error') + '' + nh('Within 2×') + '' + nh('Within 3×') + '' + nh('Spearman') + '</tr></thead><tbody>' +
    raceRow('Tuned size curve + category offset (grid-searched)', E[4], true) +
    raceRow('Flat category multiple (v4 model)', E[5], false) +
    raceRow('TVL only (global median multiple)', E[6], false) +
    '</tbody></table>' +
-   '<p class="note">Top-20 precision: curve <b>' + po(E[21][0]) + '</b>, flat multiple ' + po(E[21][1]) + ', TVL only ' + po(E[21][2]) + '. Ranking needs the level only the curve gives.</p>' +
+   '<p class="note">Top-20 precision: curve <b>' + po(E[21][0]) + '</b>, flat multiple ' + po(E[21][1]) + ', TVL only ' + po(E[21][2]) + '.</p>' +
    '<h3>Parameter grid search (LOO)</h3>' +
-   '<p>' + G[0] + ' combos raced on the ' + E[0] + ' peers: offset shrink 2/5/10/20 × momentum/age/chain weights 0.5/1/1.5 (adj<sup>w</sup>). Objective: mean |log(pred/actual)|, precision@20 breaks ties. A combo must beat the default (shrink 5, weights 1) by 0.5% to replace it; weights floor at 0.5, so the search tunes strength only.</p>' +
+   '<p>' + G[0] + ' combos raced on the ' + E[0] + ' peers: offset shrink 2/5/10/20 × momentum/age/chain weights 0.5/1/1.5 (adj<sup>w</sup>). Objective: mean |log(pred/actual)|; a combo must beat the default (shrink 5, weights 1) by 0.5% to replace it.</p>' +
    '<table><thead><tr>' + nh('Shrink') + '' + nh('w momentum') + '' + nh('w age') + '' + nh('w chains') + '' + nh('MAE log') + '' + nh('Top-20') + '<th></th></tr></thead><tbody>' +
    G[10].map(function (c, i) {
     var win = !G[5] && i === 0;
@@ -171,21 +171,21 @@
     : 'In force: shrink ' + G[1] + ', weights ' + G[2] + '/' + G[3] + '/' + G[4] + ' — MAE ' + G[7].toFixed(3) + ' vs default ' + G[6].toFixed(3) + ' (−' + ((1 - G[7] / G[6]) * 100).toFixed(1) + '%), top-20 ' + po(G[9]) + ' either way. Every leader uses shrink ' + G[10][0][0] + ': at shrink 5 offsets chase peer noise, so the search pulls them toward the curve and halves each bend.') + '</p>' +
    '<div class="health-grid"><div><h3>Percentile calibration (deciles)</h3>' +
    '<table><thead><tr>' + nh('Predicted pct') + '' + nh('Median actual pct') + '' + nh('Actual p25–p75') + '' + nh('In 80% band') + '' + nh('n') + '</tr></thead><tbody>' + pctRows + '</tbody></table>' +
-   '<p class="note">95th-percentile peers truly sit at ' + Math.round(E[17][9][2] * 100) + 'th, the bottom decile at ' + Math.round(E[17][0][2] * 100) + 'th: directional but compressed — hence rank ranges.</p></div>' +
+   '<p class="note">Directional but compressed — hence rank ranges.</p></div>' +
    '<div><h3>Error band</h3><p>LOO residuals give an 80% band <b>' + E[18].toFixed(2) + '×–' + E[19].toFixed(2) + '×</b>; <b>' + po(E[20]) + '</b> of peers landed inside. Read each value as a band middle, weakest mid-range.</p>' +
    '<p class="note">All leave-one-out: no peer grades its own homework.</p></div></div>' +
    '<div class="health-grid"><div><h3>Calibration by quintile</h3>' +
    '<table><thead><tr><th>Quintile</th>' + nh('Predicted median') + '' + nh('Actual median') + '' + nh('Actual ÷ pred') + '<th></th></tr></thead><tbody>' + calRows + '</tbody></table>' +
-   '<p class="note">Small protocols underpredicted, top quintile overpredicted — hence rank ranges.</p></div>' +
+   '<p class="note">Small protocols underpredicted, top quintile overpredicted.</p></div>' +
    '<div><h3>Peer-odds calibration</h3>' +
    '<table><thead><tr><th>Odds quartile</th>' + nh('Predicted chance') + '' + nh('Actually above median') + '</tr></thead><tbody>' + oddsRows + '</tbody></table>' +
-   '<p class="note">Leave-one-out AUC ' + E[10].toFixed(2) + ' (' + E[11] + ' peers above their category median ratio, ' + E[12] + ' below): better than chance, far from perfect. Read 60% as "lean yes". The value score spots $100M+ tokens at AUC ' + E[7].toFixed(2) + '.</p></div></div>' +
+   '<p class="note">Leave-one-out AUC ' + E[10].toFixed(2) + ' (' + E[11] + ' peers above their category median ratio, ' + E[12] + ' below): better than chance, far from perfect. The value score spots $100M+ tokens at AUC ' + E[7].toFixed(2) + '.</p></div></div>' +
    '<h3>Board values vs traded market caps</h3>' +
    '<table><thead><tr><th>Distribution</th>' + nh('Count') + '' + nh('Min') + '' + nh('p25') + '' + nh('Median') + '' + nh('p75') + '' + nh('Max') + '</tr></thead><tbody>' +
    distRow('Implied values (board)', imp) + distRow('Market caps (trading)', trd) +
    '</tbody></table>' +
    '<div class="health-grid"><div><h3>Board rows by implied value</h3>' + bandRows +
-   '<p class="note"><b>' + H[4] + ' of ' + cm(imp[0]) + ' rows</b> land inside the traded middle half (' + us(trd[2]) + '–' + us(trd[4]) + '); only ' + H[3] + ' sit above it. Median board row ' + us(imp[3]) + ' vs traded median ' + us(trd[3]) + '.</p></div>' +
+   '<p class="note"><b>' + H[4] + ' of ' + cm(imp[0]) + ' rows</b> land inside the traded middle half (' + us(trd[2]) + '–' + us(trd[4]) + '); only ' + H[3] + ' sit above it.</p></div>' +
    '<div><h3>Bootstrap rank ranges</h3><p>' + E[15] + ' refits resample the ' + E[0] + ' peers and re-rank the board. <b>' + E[16] + ' of the base top 10</b> stay top-10 in at least half. Top-40 rows carry p10–p90 ranges: where they overlap, treat the order as a band, not a verdict.</p>' +
    '<h3>Rank 1 worked in full: ' + esc(r1[2]) + '</h3>' +
    '<p class="equation">' + eq.join(' <span class="op">×</span> ') + ' <span class="op">=</span> <b>' + usd(r1[8]) + '</b></p>' +
@@ -202,7 +202,7 @@
   });
   mx.innerHTML =
    '<details class="method-details"><summary>Snapshot fields and missing data</summary>' +
-   '<p>Snapshot frozen <b>' + esc(D.asof) + '</b> (DefiLlama): ' + cm(D.scanned) + ' protocols ≥$5M TVL, ten fields each. No live feed; reruns are byte-identical.</p>' +
+   '<p>Snapshot frozen <b>' + esc(D.asof) + '</b> (DefiLlama): ' + cm(D.scanned) + ' protocols ≥$5M TVL. Reruns are byte-identical.</p>' +
    '<table><thead><tr><th>Snapshot field</th><th>Used as</th><th>When missing</th></tr></thead><tbody>' +
    '<tr><td>tvl_usd</td><td>size-curve input (log)</td><td>never missing</td></tr>' +
    '<tr><td>mcap_usd</td><td>fit target; defines the labelled set</td><td>null = no token recorded; joins the board</td></tr>' +
@@ -210,9 +210,9 @@
    '<tr><td>listed_at</td><td>age premium at grid weight ' + G[3] + ', capped +' + ((Math.pow(1.12, G[3]) - 1) * 100).toFixed(1) + '%</td><td>null (' + missing.listed + ' rows) → neutral 1.000x, flagged</td></tr>' +
    '<tr><td>category</td><td>offset (shrink n/(n+' + G[1] + ')) and token-record rate</td><td>null (' + missing.cat + ' rows) → Uncategorized, global fallback</td></tr>' +
    '<tr><td>chains</td><td>chain breadth at grid weight ' + G[4] + ', +' + ((Math.pow(1.015, G[4]) - 1) * 100).toFixed(1) + '% per extra chain</td><td>empty list → 1.000x</td></tr>' +
-   '<tr><td>gecko_id / symbol</td><td>separates traded protocols from the ranked board</td><td>both null = records no token (the snapshot\'s record, not proof none exists)</td></tr>' +
+   '<tr><td>gecko_id / symbol</td><td>separates traded protocols from the board</td><td>both null = records no token (not proof none exists)</td></tr>' +
    '</tbody></table>' +
-   '<p class="note">EV weights each category\'s token-record rate (share already recording a token, shrunk toward the global rate with 10 pseudo-protocols). The snapshot has no airdrop history, so the 5% pool stays a labelled scenario. Every parameter — Huber slope ' + E[1].toFixed(2) + ', offsets, odds weights, grid-searched shrink and weights — is fitted from these fields; no name is hardcoded.</p></details>';
+   '<p class="note">EV weights each category\'s token-record rate (shrunk toward the global rate). The snapshot has no airdrop history, so the 5% pool stays a labelled scenario. Every parameter is fitted from these fields; no name is hardcoded.</p></details>';
  })();
  (function () {
   var withComps = D.cats.filter(function (c) { return c[1] >= 3; }).sort(function (a, b) { return b[3] - a[3]; });
@@ -223,8 +223,8 @@
   }).join('');
   el('cat-table').innerHTML =
    '<h3>Category offsets</h3><table><thead><tr><th>Category</th>' + nh('Comparables') + '' + nh('Size-curve offset') + '' + nh('Flat median (evidence)') + '' + nh('Middle half') + '</tr></thead><tbody>' +
-   rows + '</tbody></table><p class="note">The offset multiplies the curve: above 1x, peers carry more market cap than TVL predicts. Median log residual shrunk by n/(n+' + G[1] + ') (grid-picked), so thin categories stay near 1x; the other ' + fallback.length + ' categories have fewer than 3 traded comparables and use the global median multiple of ' +
-   D.gmed.toFixed(2) + 'x as peer evidence. A narrow middle half means firm peer evidence; a wide one, treat it as rough.</p>';
+   rows + '</tbody></table><p class="note">The offset multiplies the curve. Median log residual shrunk by n/(n+' + G[1] + ') (grid-picked), so thin categories stay near 1x; the other ' + fallback.length + ' categories have under 3 comparables and use the global median ' +
+   D.gmed.toFixed(2) + 'x as peer evidence.</p>';
  })();
  (function () {
   var rows = D.live.map(function (l) {
@@ -234,7 +234,7 @@
   el('live').innerHTML =
    '<h2>Already trading — comparables</h2>' +
    '<p class="lede">These protocols already have a token, so they are <b>not</b> ranked. Their market caps fit the size curve and their ratios anchor the offsets. The ' +
-   cm(D.trading) + ' trading protocols are separated from the ' + cm(D.pre) + ' pre-token rows the board ranks.</p>' +
+   cm(D.trading) + ' trading protocols and ' + cm(D.acct[2]) + ' traded-token products are separated from the ' + cm(D.pre) + ' genuine pre-token rows the board ranks.</p>' +
    '<table><thead><tr><th>Protocol</th><th>Category</th>' + nh('TVL') + '' + nh('Market cap') + '' + nh('Mcap / TVL') + '</tr></thead><tbody>' +
    rows + '</tbody></table>';
  })();
@@ -280,8 +280,6 @@
    if (state.cat && catN(r[3]) !== state.cat) return false;
    if (state.chain && chn(r).indexOf(state.chain) < 0) return false;
    if (state.min && r[5] < Number(state.min)) return false;
-   if (state.status === 'genuine' && isProd(r)) return false;
-   if (state.status === 'product' && !isProd(r)) return false;
    if (state.status === 'watchlist' && !r[15]) return false;
    return true;
   });
@@ -300,8 +298,7 @@
   var minOpts = [['', 'Any TVL'], ['50000000', 'TVL ≥ $50M'], ['100000000', 'TVL ≥ $100M'], ['500000000', 'TVL ≥ $500M'], ['1000000000', 'TVL ≥ $1B']].map(function (o) {
    return '<option value="' + o[0] + '"' + (state.min === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
   }).join('');
-  var nGenuine = D.rows.filter(function (r) { return !isProd(r); }).length;
-  var statusOpts = [['', 'All token statuses (' + cm(D.rows.length) + ')'], ['genuine', 'Pre-token · genuine (' + cm(nGenuine) + ')'], ['product', 'Traded products · token live (' + cm(D.rows.length - nGenuine) + ')'], ['watchlist', 'Watchlist only (' + D.wl[1] + ')']].map(function (o) {
+  var statusOpts = [['', 'All genuine pre-token (' + cm(D.rows.length) + ')'], ['watchlist', 'Watchlist only (' + D.wl[1] + ')']].map(function (o) {
    return '<option value="' + o[0] + '"' + (state.status === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
   }).join('');
   var catCounts = {};
@@ -348,7 +345,7 @@
    (filtering ? '<button type="button" class="btn ghost" id="f-clear">Clear filters</button>' : '') +
    '<button type="button" class="btn" id="csv-btn">Export CSV (' + cm(rows.length) + ' rows)</button>' +
    '</div><div class="fchips">' + chips + '</div></div>' + cmpBar +
-   '<p class="count">Showing <b>' + cm(pageRows.length) + '</b> of <b>' + cm(rows.length) + '</b> matching protocols (board: ' + cm(D.rows.length) + ' pre-token rows, watchlist ' + D.wl[0] + '/' + D.wl[1] + '). Click a row for its breakdown and farm plan; tick two boxes to compare; click a header to sort. Rank ranges are bootstrap p10–p90; EV is the token-rate-weighted share of a 5% pool across 50,000–1,000 farmers (scenario).</p>' +
+   '<p class="count">Showing <b>' + cm(pageRows.length) + '</b> of <b>' + cm(rows.length) + '</b> matching protocols (board: ' + cm(D.rows.length) + ' genuine pre-token rows, watchlist ' + D.wl[0] + '/' + D.wl[1] + '). Click a row for its breakdown and farm plan; tick two boxes to compare; click a header to sort. Rank ranges are bootstrap p10–p90; EV is the token-rate-weighted share of a 5% pool across 50,000–1,000 farmers (scenario).</p>' +
    '<table><thead><tr><th aria-label="Compare"></th>' + th('rank', 'Rank') + '<th>Protocol</th><th>Category / chains</th>' + th('tvl', 'TVL', 1) + th('chg', '7d', 1) + th('age', 'No-token age', 1) + th('mult', 'Eff. multiple', 1) + th('implied', 'Implied value', 1) + th('ev', 'EV', 1) + '</tr></thead><tbody>' +
    (body || '<tr><td colspan="9">No protocols match these filters.</td></tr>') + '</tbody></table>' +
    '<div class="pager"><button id="pg-prev"' + (page <= 1 ? ' disabled' : '') + '>← Prev</button><span>Page ' + page + ' of ' + Math.max(1, Math.ceil(rows.length / PAGE)) + '</span><button id="pg-next"' + (page * PAGE >= rows.length ? ' disabled' : '') + '>Next →</button></div>' +
@@ -448,7 +445,7 @@
    '<tr class="median-row"><td colspan="3">Category median ratio, peer evidence (' + cat[1] + ' traded comparables); offset in force ' + r[24].toFixed(2) + 'x</td>' + nc(cat[2] === null ? 'n/a' : cat[2].toFixed(2) + 'x') + '</tr>';
   var compNote = cat[4]
    ? 'Context only: under 3 traded comparables here, so peer evidence falls back to the global median ' + D.gmed.toFixed(2) + 'x and the offset stays near 1x. Comparables are never ranked.'
-   : 'These trading protocols anchor the ' + r[24].toFixed(2) + 'x offset (their residuals around the curve); they are not ranked.' + iqrText;
+   : 'These trading protocols anchor the ' + r[24].toFixed(2) + 'x offset; they are not ranked.' + iqrText;
   var compHtml = comps
    ? '<h3>Comparables in ' + esc(cat[0]) + '</h3><table><thead><tr><th>Protocol</th>' + nh('TVL') + '' + nh('Market cap') + '' + nh('Mcap/TVL') + '</tr></thead><tbody>' + comps + medianRow + '</tbody></table><p class="note">' + compNote + '</p>'
    : '<h3>Traded comparables</h3><p class="note">' + esc(cat[0]) + ' has under 3 traded comparables, so the offset stays near 1x and peer evidence uses the global median ' + D.gmed.toFixed(2) + 'x.</p>';
@@ -463,7 +460,7 @@
    '<tr><td>5% pool (' + us(r[8] * 0.05) + ')</td>' + evCell(0.05, 1000) + evCell(0.05, 10000) + evCell(0.05, 50000) + '</tr>' +
    '<tr><td>10% pool (' + us(r[8] * 0.10) + ')</td>' + evCell(0.10, 1000) + evCell(0.10, 10000) + evCell(0.10, 50000) + '</tr>' +
    '</tbody></table>' +
-   '<p class="note">Scenario: <b>if</b> a launch set aside that share, one share is pool ÷ farmers. Weighted by the category token-record rate <b>' + po(r[32]) + '</b>, the 5% pool pays <b>' + us(r[33]) + '–' + us(r[34]) + '</b> across 50,000–1,000 farmers, breaking even at <b>' + cm(r[29]) + '</b>. A base rate, not a promise.</p>';
+   '<p class="note">Scenario: <b>if</b> a launch set aside that share, one share is pool ÷ farmers. Weighted by the category token-record rate <b>' + po(r[32]) + '</b>, the 5% pool pays <b>' + us(r[33]) + '–' + us(r[34]) + '</b> across 50,000–1,000 farmers, breaking even at <b>' + cm(r[29]) + '</b>.</p>';
   var peers = D.rows.filter(function (x) { return x[3] === r[3]; }).sort(function (a, b) { return b[8] - a[8]; });
   var pi = 0;
   peers.forEach(function (x, i) { if (x[1] === r[1]) pi = i; });
@@ -473,7 +470,7 @@
   }).join('');
   var peerHtml = '<h3>Neighbours in ' + esc(cat[0]) + '</h3>' +
    '<table><thead><tr><th>Protocol</th>' + nh('Rank') + '' + nh('Implied value') + '' + nh('EV range') + '<th>Snapshot data</th></tr></thead><tbody>' + peerRows + '</tbody></table>' +
-   '<p class="note">Nearest by implied value among ' + peers.length + ' ' + esc(cat[0]) + ' rows (position ' + (pi + 1) + ' in category). The offset is set by traded peers; these are the rows it prices against.</p>';
+   '<p class="note">Nearest by implied value among ' + peers.length + ' ' + esc(cat[0]) + ' rows (position ' + (pi + 1) + ' in category).</p>';
   function stepWeek(s) {
   var w = null, m;
   var re = /week (\d+)|(\d+) weeks/gi;
@@ -504,7 +501,7 @@
   return '<li><b>Day ' + fwDays[i] + '</b> ' + esc(stepTitle(x.s)) + (meta ? ' <span class="fw-meta">' + esc(meta) + '</span>' : '') + '</li>';
  }).join('');
  var firstWeek = fwItems
-  ? '<h3>First 7 days</h3><ol class="fw">' + fwItems + '</ol><p class="note">Week-one slice of the plan below, in step order; week-3+ steps stay in the full checklist.</p>'
+  ? '<h3>First 7 days</h3><ol class="fw">' + fwItems + '</ol><p class="note">Week-one slice of the plan below.</p>'
   : '';
 
  var steps = r[18].map(function (s, i) {
@@ -530,7 +527,7 @@
    '<p class="facts">' + esc(cat[0]) + ' · ' + esc(chn(r).join(', ')) + ' · TVL ' + usd(r[5]) + ' · 7-day ' + (r[6] === null ? 'n/a' : (r[6] > 0 ? '+' : '') + r[6].toFixed(1) + '%') +
    ' · tracked since ' + esc(r[16] || 'n/a') + ' (' + ag(r[7]) + ' with no token recorded)' + (r[15] ? ' · on the 40-protocol watchlist' : '') + completeness(r) + '</p>' +
    '<div class="detail-grid"><div><h3>Model breakdown</h3>' + breakdown + peerHtml + compHtml + prorata + '</div>' +
-   '<div><h3>Farm plan checklist</h3>' + planGlance + firstWeek + '<ol class="farm">' + steps + '</ol><p class="note">Capital is scaled to the TVL band and bent by the 7-day move and tracked age; every step names its cost and time, and the plan ends with numeric exit triggers. A research checklist, not financial advice.</p>' +
+   '<div><h3>Farm plan checklist</h3>' + planGlance + firstWeek + '<ol class="farm">' + steps + '</ol><p class="note">Capital is scaled to the TVL band and bent by the 7-day move and tracked age; the plan ends with numeric exit triggers. A research checklist, not financial advice.</p>' +
    '<div class="cmp-pick"><label>Compare with <select id="cmp-with">' + cmpOpts + '</select></label> <button type="button" class="btn" id="cmp-go">Compare →</button></div></div></div></section>';
   el('cmp-go').addEventListener('click', function () {
    location.hash = '#/compare?a=' + encodeURIComponent(r[1]) + '&b=' + encodeURIComponent(el('cmp-with').value);
@@ -585,7 +582,7 @@
    '<section class="panel"><h2>Side by side</h2>' +
    '<div class="cmp-grid">' + head(a) + head(b) + '</div>' +
    '<div class="cmp-bars"><div>' + bar(a) + '<span>' + esc(a[2]) + ' · ' + us(a[8]) + '</span></div><div>' + bar(b) + '<span>' + esc(b[2]) + ' · ' + us(b[8]) + '</span></div></div>' +
-   '<p class="note">' + esc(leader[2]) + ' (#' + leader[0] + ') is valued ' + ratio + 'x ' + esc(trailer[2]) + ' (#' + trailer[0] + '). The factor table shows where the gap comes from — size curve first, then each category offset. Farming caps: ' + esc(a[2]) + ' ' + usd(a[20]) + ' over ' + a[19] + ' weeks; ' + esc(b[2]) + ' ' + usd(b[20]) + ' over ' + b[19] + ' weeks. Both plans end with numeric exit triggers.</p>' +
+   '<p class="note">' + esc(leader[2]) + ' (#' + leader[0] + ') is valued ' + ratio + 'x ' + esc(trailer[2]) + ' (#' + trailer[0] + '); the factor table shows where the gap comes from. Farming caps: ' + esc(a[2]) + ' ' + usd(a[20]) + ' over ' + a[19] + ' weeks; ' + esc(b[2]) + ' ' + usd(b[20]) + ' over ' + b[19] + ' weeks.</p>' +
    table +
    '<div class="cmp-plans">' + planCol(a) + planCol(b) + '</div></section>';
   scrollTo(0, 0);

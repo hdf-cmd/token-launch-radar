@@ -1,11 +1,17 @@
-// Token launch radar model v7. Every number below is derived from the
+// Token launch radar model v8. Every number below is derived from the
 // sealed snapshot alone; no protocol name is hardcoded anywhere.
 //
-// Board: every protocol that records no token (gecko_id and symbol both
-// null) is ranked, so the 40-protocol watchlist is covered as a subset of
-// the whole pre-token field. Protocols whose token already trades are
-// never ranked; they calibrate the model and appear in the dashboard's
-// separate "already trading" comparables section.
+// Board: only genuine pre-token protocols are ranked — records no token
+// (gecko_id and symbol both null) AND not a wrapped, staked, bridged or
+// exchange product of a token that already trades (the snapshot
+// watchlist's exclusion rule, without its $50M floor). v7 ranked every
+// no-token protocol and discounted products x0.08, which still left
+// exchanges and wrapped products inside the top 50; v8 excludes them
+// from the board entirely and publishes the accounting (total =
+// trading + products + ranked) on the dashboard cover. The
+// 40-protocol watchlist is covered as a subset of the ranked field.
+// Protocols whose token already trades are never ranked; they
+// calibrate the model and appear as comparables.
 //
 // Value model v7 (stated in plain words on the dashboard):
 //   implied = sizeCurve(TVL) x category offset x momentum x age x chains
@@ -213,12 +219,24 @@ export interface ModelHealth {
   within_traded_iqr: number; // board rows valued inside the traded market-cap middle half
 }
 
+export interface Accounting {
+  total: number; // every protocol in the snapshot
+  trading: number; // token recorded: never ranked, used as comparables
+  products: number; // records no token but is a product of a traded token: excluded
+  prod_category: number; // of products: Bridge/Canonical Bridge/Liquid Staking/Liquid Restaking/Restaked BTC/CEX
+  prod_version: number; // of products: name ends in a version marker
+  prod_wrapped: number; // of products: name carries wrapped/staked/staking
+  prod_exchange: number; // of products: name begins with an exchange name
+  ranked: number; // genuine pre-token protocols on the board
+}
+
 export interface Radar {
   as_of: string;
   floor_usd: number;
   scanned: number;
-  pre_token: number;
+  pre_token: number; // genuine pre-token protocols ranked (== accounting.ranked)
   trading_count: number;
+  accounting: Accounting;
   watchlist_total: number;
   watchlist_covered: number;
   global_median: number;
@@ -500,18 +518,22 @@ const VERSION_TAIL = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 const WRAPPED_WORD = /\b(wrapped|staked|staking)\b/i;
 const EXCHANGE_HEADS = ['Binance', 'Coinbase', 'Bybit', 'Kraken', 'Bitget', 'OKX', 'Bitfinex', 'Gemini'];
 
-// True when the protocol is a wrapped/staked/bridged/exchange product of a
-// token that already trades (mirrors the snapshot watchlist's rule).
-function isTradedProduct(p: Protocol): boolean {
-  if (p.category !== null && PRODUCT_CATEGORIES.has(p.category)) return true;
-  if (VERSION_TAIL.test(p.name)) return true;
-  if (WRAPPED_WORD.test(p.name)) return true;
+// Why a no-token protocol is a wrapped/staked/bridged/exchange product
+// of a token that already trades (mirrors the snapshot watchlist's
+// rule), or null when it is a genuine pre-token protocol. Reasons are
+// mutually exclusive in this priority order, so the published
+// accounting adds up: product category, version marker, wrapped/staked
+// name, exchange name.
+function productReason(p: Protocol): string | null {
+  if (p.category !== null && PRODUCT_CATEGORIES.has(p.category)) return 'category';
+  if (VERSION_TAIL.test(p.name)) return 'version';
+  if (WRAPPED_WORD.test(p.name)) return 'wrapped';
   const lower = p.name.toLowerCase();
-  return EXCHANGE_HEADS.some((head) => lower.startsWith(head.toLowerCase()));
+  return EXCHANGE_HEADS.some((head) => lower.startsWith(head.toLowerCase())) ? 'exchange' : null;
 }
 
-function productAdj(p: Protocol): number {
-  return isTradedProduct(p) ? 0.08 : 1;
+function isTradedProduct(p: Protocol): boolean {
+  return productReason(p) !== null;
 }
 
 // ------------------------------------------------------------- farm plans
@@ -1025,7 +1047,18 @@ function farmPlan(p: Protocol, ageDays: number | null, onWatchlist: boolean): Fa
 export function buildRadar(snap: Snapshot): Radar {
   const watch = new Set(snap.watchlist);
   const trading = snap.protocols.filter((p) => !recordsNoToken(p));
-  const preToken = snap.protocols.filter(recordsNoToken);
+  const noToken = snap.protocols.filter(recordsNoToken);
+  const genuine = noToken.filter((p) => !isTradedProduct(p));
+  const accounting: Accounting = {
+    total: snap.protocols.length,
+    trading: trading.length,
+    products: noToken.length - genuine.length,
+    prod_category: noToken.filter((p) => productReason(p) === 'category').length,
+    prod_version: noToken.filter((p) => productReason(p) === 'version').length,
+    prod_wrapped: noToken.filter((p) => productReason(p) === 'wrapped').length,
+    prod_exchange: noToken.filter((p) => productReason(p) === 'exchange').length,
+    ranked: genuine.length,
+  };
 
   // Traded comparables: token recorded with both market cap and TVL.
   const ratiosByCategory = new Map<string, number[]>();
@@ -1228,20 +1261,20 @@ export function buildRadar(snap: Snapshot): Radar {
   const scoreWith = (f: SizeCurveFit, p: Protocol, ageDays: number | null): number => {
     const base = sizeCurveBase(f, p.tvl_usd) * categoryOffset(f, p.category ?? 'Uncategorized');
     const [mom, age, chain] = weighted(momentumAdj(p.change_7d), ageAdj(ageDays), chainAdj(p.chains.length));
-    return base * mom * age * chain * productAdj(p);
+    return base * mom * age * chain;
   };
-  const scored: Scored[] = preToken.map((p) => {
+  const scored: Scored[] = genuine.map((p) => {
     const stat = statByCategory.get(p.category ?? 'Uncategorized')!;
     const ageDays = ageOf(p);
     const [mom, age, chain] = weighted(momentumAdj(p.change_7d), ageAdj(ageDays), chainAdj(p.chains.length));
-    const prod = productAdj(p);
+    const prod = 1; // board holds genuine pre-token protocols only
     const sizeBase = sizeCurveBase(fit, p.tvl_usd);
     const offset = categoryOffset(fit, p.category ?? 'Uncategorized');
     // Size-curve factor against a flat multiple, normalized so $100M
     // of TVL reads 1.000: below it the curve lifts small protocols,
     // above it the curve holds mega-TVL protocols back.
     const damp = Math.pow(Math.max(p.tvl_usd, 1) / 100_000_000, fit.b - 1);
-    const implied = Math.max(1, Math.round(sizeBase * offset * mom * age * chain * prod));
+    const implied = Math.max(1, Math.round(sizeBase * offset * mom * age * chain));
     const odds = logisticProb(oddsW, oddsFeatures(p, ageDays, relLogTvlOf(p)));
     return { p, implied, ageDays, stat, mom, age, chain, damp, prod, sizeBase, offset, odds };
   });
@@ -1528,8 +1561,9 @@ export function buildRadar(snap: Snapshot): Radar {
     as_of: snap.as_of,
     floor_usd: snap.floor_usd,
     scanned: snap.protocols.length,
-    pre_token: preToken.length,
+    pre_token: genuine.length,
     trading_count: trading.length,
+    accounting,
     watchlist_total: snap.watchlist.length,
     watchlist_covered: rows.filter((r) => r.watchlist).length,
     global_median: round4(globalMedian),
@@ -1571,6 +1605,12 @@ export function boardIssue(rows: BoardRow[], snap: Snapshot): string | null {
   }
   for (const slug of snap.watchlist) {
     if (!seen.has(slug)) return `watchlist protocol ${slug} is missing from the board`;
+  }
+  const bySlugMap = new Map(snap.protocols.map((p) => [p.slug, p]));
+  for (const r of rows) {
+    const p = bySlugMap.get(r.slug)!;
+    if (!recordsNoToken(p)) return `${r.slug} records a token and must not be ranked`;
+    if (isTradedProduct(p)) return `${r.slug} is a product of a traded token and must not be ranked`;
   }
   return null;
 }
@@ -1653,6 +1693,16 @@ export function dataScript(radar: Radar): string {
     pre: radar.pre_token,
     trading: radar.trading_count,
     wl: [radar.watchlist_covered, radar.watchlist_total],
+    acct: [
+      radar.accounting.total,
+      radar.accounting.trading,
+      radar.accounting.products,
+      radar.accounting.prod_category,
+      radar.accounting.prod_version,
+      radar.accounting.prod_wrapped,
+      radar.accounting.prod_exchange,
+      radar.accounting.ranked,
+    ],
     gmed: radar.global_median,
     cats: radar.categories.map((c) => [
       c.category,

@@ -1105,7 +1105,8 @@ function farmPlan(p: Protocol, ageDays: number | null, onWatchlist: boolean, lau
       : launchOdds >= 0.7
         ? ` Launch odds are high (${Math.round(launchOdds * 100)}%): commit on schedule; the withdrawal test still gates any claim.`
         : '';
-  const ownFigures = ` Sizing figures: TVL ${money(p.tvl_usd)} on ${chains.length} chain${chains.length === 1 ? '' : 's'}, 7-day ${p.change_7d === null ? 'n/a' : `${p.change_7d > 0 ? '+' : ''}${p.change_7d.toFixed(1)}%`}, tracked ${ageDays === null ? 'pre-records' : `${ageDays} days`} with no token recorded.`;
+  const tvlFmt = '$' + String(p.tvl_usd).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const ownFigures = ` Sizing figures: TVL ${tvlFmt} on ${chains.length} chain${chains.length === 1 ? '' : 's'}, 7-day ${p.change_7d === null ? 'n/a' : `${p.change_7d > 0 ? '+' : ''}${p.change_7d.toFixed(1)}%`}, tracked ${ageDays === null ? 'pre-records' : `${ageDays} days`} with no token recorded.`;
   const steps = [
     `Set up a fresh wallet and fund it with ${money(n.core)} of working capital plus a ${money(n.test)} test amount and a gas buffer, then ${chainPlan}. Whole-plan budget cap: ${money(n.budget)} over ${n.weeks} weeks. Setup: about 30 minutes, under $5 in fees.${watchNote}${ownFigures}${oddsNote}`,
     `Core position: ${pick(book.core, h, 3)(n)}. Start with the ${money(n.test)} test transaction (about 10 minutes) to verify the flow end to end, then commit the working capital over the following days.${momentumNote(p, n)}${ageNote(ageDays, n)}`,
@@ -1506,7 +1507,7 @@ export function buildRadar(snap: Snapshot): Radar {
       size_curve_usd: Math.round(s.sizeBase),
       cat_offset: round4(s.offset),
       launch_value_usd: Math.round(s.launch),
-      launch_odds: clamp(round4(s.odds), 0.001, 0.999),
+      launch_odds: clamp(Math.round(s.odds * 1e6) / 1e6, 0.001, 0.999), // 6dp so launch x odds reproduces implied within dollars
       cat_traded: cTraded,
       cat_total: cTotal,
       rank_p10: null,

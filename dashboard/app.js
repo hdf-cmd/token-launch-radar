@@ -79,14 +79,14 @@
    '<span class="acct-n"><b>' + cm(A[7]) + '</b> ranked (genuine pre-token)</span><span class="acct-op">+</span>' +
    '<span class="acct-n"><b>' + cm(A[1]) + '</b> already trading (comparables)</span><span class="acct-op">+</span>' +
    '<span class="acct-n"><b>' + cm(A[2]) + '</b> traded-token products excluded</span></div>' +
-   '<p class="note">Excluded: ' + cm(A[3]) + ' product categories (Bridge, Liquid Staking, CEX…), ' + cm(A[4]) + ' version-marked, ' + cm(A[5]) + ' wrapped/staked, ' + cm(A[6]) + ' exchange-named. A discounted board let exchanges into its top 50; this one excludes them. The watchlist sits inside the ranked ' + cm(A[7]) + '.</p>';
+   '<p class="note">Excluded: ' + cm(A[3]) + ' product categories, ' + cm(A[4]) + ' version-marked, ' + cm(A[5]) + ' wrapped/staked, ' + cm(A[6]) + ' exchange-named. A discounted board let exchanges into its top 50; this one excludes them.</p>';
  })();
  var E = D.evidence;
  (function () {
   var chips = [
-   ['Launch value', 'Huber curve over ' + E[0] + ' traded peers (slope ' + E[1].toFixed(2) + ', doubling TVL ×' + E[3].toFixed(2) + '), offset shrunk n/(n+' + G[1] + '), momentum weight ' + G[2] + '; age/chains dropped from launch by LOO selection'],
-   ['Launch odds', 'ridge logistic on ' + OD[0] + ' protocols (' + OD[1] + ' record a token): ' + OD[5].map(function (t) { return ODDS_NAMES[t]; }).join(', ') + '. LOO AUC ' + OD[2].toFixed(2) + ', Brier ' + OD[3].toFixed(3) + ' vs ' + OD[4].toFixed(3)],
-   ['Implied = launch × odds', 'expected value, not a promise. ' + cm(D.acct[2]) + ' products excluded, ' + cm(D.pre) + ' genuine ranked, bootstrap ranges on the top 40'],
+   ['Launch value', 'Huber curve, ' + E[0] + ' peers (slope ' + E[1].toFixed(2) + '), offset n/(n+' + G[1] + '), momentum w ' + G[2]],
+   ['Launch odds', 'ridge logistic on ' + OD[0] + ' protocols. AUC ' + OD[2].toFixed(2) + ', Brier ' + OD[3].toFixed(3) + '; terms priced below'],
+   ['Implied = launch × odds', 'expected value, not a promise; bootstrap ranges on the top 40'],
   ];
   el('model-strip').innerHTML =
    '<div class="ms-head"><span class="ms-title">The model, on one line</span>' +
@@ -107,15 +107,15 @@
   var L8 = E[4], L7 = E[5];
   var topCal = E[14][4];
   var cards = [
-   ['MAE ' + E[8].toFixed(3), 'v8 launch LOO log error', 'v7 model ' + E[9].toFixed(3) + ' on the same ' + E[0] + ' peers; median ' + L8[0].toFixed(2) + ' vs ' + L7[0].toFixed(2)],
-   [po(L8[1]) + ' within 2×', 'v8 launch accuracy', 'v7 ' + po(L7[1]) + ' · flat multiple ' + po(E[6][1]) + ' · two-fold MAE ' + E[21][0].toFixed(3) + ' vs v7 ' + E[21][2].toFixed(3)],
-   ['AUC ' + OD[2].toFixed(2), 'launch-odds discrimination', 'Brier ' + OD[3].toFixed(3) + ' vs base-rate ' + OD[4].toFixed(3) + ' (n = ' + OD[0] + '); every kept term priced below'],
-   [E[23] + ' of top 10 hold', 'bootstrap stability', E[22] + ' refits resampling peers and odds universe; top-40 ranks carry p10–p90 ranges'],
+   ['MAE ' + E[8].toFixed(3), 'v8 launch LOO log error', 'v7 ' + E[9].toFixed(3) + ', same ' + E[0] + ' peers; median ' + L8[0].toFixed(2) + ' vs ' + L7[0].toFixed(2)],
+   [po(L8[1]) + ' within 2×', 'v8 launch accuracy', 'v7 ' + po(L7[1]) + ' · flat ' + po(E[6][1]) + ' · two-fold ' + E[21][0].toFixed(3) + ' vs ' + E[21][2].toFixed(3)],
+   ['AUC ' + OD[2].toFixed(2), 'launch-odds discrimination', 'Brier ' + OD[3].toFixed(3) + ' vs base ' + OD[4].toFixed(3) + '; terms priced below'],
+   [E[23] + ' of top 10 hold', 'bootstrap stability', E[22] + ' refits; top-40 ranks carry p10–p90 ranges'],
   ];
   el('evidence-cover').innerHTML =
    '<div class="ec-head"><h2>Evidence first: held-out tests for both halves of the model</h2>' +
    '<span class="ec-tag">LOO · launch n = ' + E[0] + ' · odds n = ' + OD[0] + '</span></div>' +
-   '<p class="lede">Launch value is tested where outcomes exist: each traded peer is predicted by a model fitted <b>without it</b>, v8 raced against v7 on the identical protocol. Odds are tested on the token-record label. Caveat: the top launch quintile\'s median prediction (' + us(topCal[1]) + ') runs ' + (topCal[1] / topCal[2]).toFixed(1) + '× its median outcome (' + us(topCal[2]) + ') — read top launch values with that haircut.</p>' +
+   '<p class="lede">Each peer is predicted by a model fitted <b>without it</b>; v8 races v7 on the identical protocol. Caveat: top-quintile\'s median prediction (' + us(topCal[1]) + ') runs ' + (topCal[1] / topCal[2]).toFixed(1) + '× its median outcome (' + us(topCal[2]) + ').</p>' +
    '<div class="ec-grid">' + cards.map(function (c) {
     return '<div class="ec-card"><div class="n">' + c[0] + '</div><div class="l">' + c[1] + '</div><div class="d">' + c[2] + '</div></div>';
    }).join('') + '</div>';
@@ -351,7 +351,7 @@
    (filtering ? '<button type="button" class="btn ghost" id="f-clear">Clear filters</button>' : '') +
    '<button type="button" class="btn" id="csv-btn">Export CSV (' + cm(rows.length) + ' rows)</button>' +
    '</div><div class="fchips">' + chips + '</div></div>' + cmpBar +
-   '<p class="count">Showing <b>' + cm(pageRows.length) + '</b> of <b>' + cm(rows.length) + '</b> matching protocols (board: ' + cm(D.rows.length) + ' genuine pre-token rows, watchlist ' + D.wl[0] + '/' + D.wl[1] + '). Implied = launch × odds. Click a row for its breakdown and farm plan; tick two boxes to compare. Rank ranges are bootstrap p10–p90; EV is the odds-weighted 5% pool share (scenario).</p>' +
+   '<p class="count">Showing <b>' + cm(pageRows.length) + '</b> of <b>' + cm(rows.length) + '</b> matching (board ' + cm(D.rows.length) + ' genuine rows, watchlist ' + D.wl[0] + '/' + D.wl[1] + '). Implied = launch × odds. Click a row for breakdown + farm plan; tick two to compare.</p>' +
    '<table><thead><tr><th aria-label="Compare"></th>' + th('rank', 'Rank') + '<th>Protocol</th><th>Category / chains</th>' + th('tvl', 'TVL', 1) + th('chg', '7d', 1) + th('age', 'No-token age', 1) + th('launch', 'Launch value', 1) + th('odds', 'Launch odds', 1) + th('implied', 'Implied value', 1) + th('ev', 'EV', 1) + '</tr></thead><tbody>' +
    (body || '<tr><td colspan="10">No protocols match these filters.</td></tr>') + '</tbody></table>' +
    '<div class="pager"><button id="pg-prev"' + (page <= 1 ? ' disabled' : '') + '>← Prev</button><span>Page ' + page + ' of ' + Math.max(1, Math.ceil(rows.length / PAGE)) + '</span><button id="pg-next"' + (page * PAGE >= rows.length ? ' disabled' : '') + '>Next →</button></div>' +
@@ -489,7 +489,7 @@
  }
  function stepMeta(s) {
   var cost = s.match(/\$[\d,]*\d/);
-  var time = s.match(/\d+\s*(?:minutes|min|hours|hour)/i);
+  var time = s.match(/\d+\s*(?:minutes|min|hours|hour)\b/i);
   return [cost ? cost[0] : '', time ? time[0] : ''].filter(Boolean).join(' · ');
  }
  // Week one = the plan's opening steps (setup, core, cadence run

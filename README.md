@@ -46,7 +46,7 @@ Launch value, leave-one-out on the 128 labelled peers (the v7 combo — shrink 2
 | Flat category multiple | — | 1.58 | 18.0% | 32.8% | 0.38 | — |
 | TVL only | — | 1.62 | 28.1% | 35.2% | 0.42 | — |
 
-Two-fold check (split by slug hash, fit one half, predict the other): v8 MAE 1.603 / within-2x 28.9% vs v7 1.605 / 28.9% — the small edge survives a split the selection never saw. The honest headline: launch gains are small; the ranking change comes from odds weighting and product exclusion. The top launch quintile's median prediction ($61.4M) runs 1.3x its median outcome ($46.3M); the dashboard says so on its first screen and odds weighting tempers top values. An 80% residual band (0.13x–4.06x) covers about 80% of peers; read launch values as band middles.
+Two-fold check (split by slug hash, fit one half, predict the other): v8 MAE 1.603 / within-2x 28.9% vs v7 1.605 / 28.9% — the small edge survives a split the selection never saw. The honest headline: launch gains are small; the ranking change comes from odds weighting and product exclusion. The top launch quintile's median prediction ($61.4M) runs 1.3x its median outcome ($46.3M); the dashboard says so on its first screen and odds weighting tempers top values. An 80% residual band (0.06x–8.84x) covers 81% of peers; read launch values as band middles, weakest mid-range.
 
 Launch odds, leave-one-out on the 614-protocol universe: AUC 0.839, Brier 0.149 vs 0.219 for predicting the global token-record rate for everyone. Dropping any kept term worsens Brier (log TVL 0.152, age 0.162, momentum 0.151, category rate 0.168, unreported-listing 0.166). Quartile calibration: predicted 30%/64%/83%/95% vs actual token-record rates 28%/64%/82%/97%.
 
@@ -77,7 +77,7 @@ MAKEFUN_OUTPUT_DIR=out node main.ts --input /path/to/snapshot.json
 - `lib/model.ts` — universe rule, value model, farm-plan playbooks, board checks.
 - `vendor/makefun-board.ts` — the scorer's dossier library, vendored unchanged.
 - `dashboard/` — `index.html`, `app.css`, `app.js`.
-- `screenshots/` — board, detail and filtered views of the dashboard.
+- `screenshots/` — board, detail and filtered views of the dashboard (PNG, 1440x900).
 
 ## License
 
